@@ -68,11 +68,26 @@ export interface WorkbenchServerOptions {
   ardourDebounceMs?: number;
 }
 
+let atomicSeq = 0;
+
 async function atomicWriteFile(targetPath: string, data: string | Uint8Array): Promise<void> {
   await mkdir(path.dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  atomicSeq += 1;
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${atomicSeq}.tmp`;
   await writeFile(tmpPath, data);
-  await rename(tmpPath, targetPath);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await rename(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (attempt < 3 && (code === "EPERM" || code === "EACCES" || code === "EBUSY")) {
+        await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function fileExists(p: string): Promise<boolean> {
