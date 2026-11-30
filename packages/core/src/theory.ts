@@ -1,5 +1,5 @@
 import { Chord, Key, Midi, Note, Progression } from "tonal";
-import type { ChordEvent, NoteEvent, OmpProject, SectionSpec } from "./schema.js";
+import type { ChordEvent, MusicalMode, NoteEvent, OmpProject, SectionSpec } from "./schema.js";
 
 /**
  * Engineering-defined formal categories inspired by Liberal Music Theory (SoundQuest).
@@ -158,16 +158,44 @@ function findSectionAtTick(
   return ranges[ranges.length - 1]!.section;
 }
 
-function getScaleChromaSet(tonic: string, mode: "major" | "minor"): Set<number> {
-  const keyObj =
-    mode === "major" ? Key.majorKey(tonic) : Key.minorKey(tonic).natural;
-  const notes = "scale" in keyObj ? keyObj.scale : [];
-  const chromas = new Set<number>();
-  for (const n of notes) {
-    const c = Note.chroma(n);
-    if (c !== undefined) chromas.add(c);
+export const MODE_INTERVALS: Record<MusicalMode, number[]> = {
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  lydian: [0, 2, 4, 6, 7, 9, 11],
+  phrygian: [0, 1, 3, 5, 7, 8, 10],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  "pentatonic-major": [0, 2, 4, 7, 9],
+  "pentatonic-minor": [0, 3, 5, 7, 10],
+};
+
+export function isMajorFamilyMode(mode: MusicalMode): boolean {
+  return (
+    mode === "major" ||
+    mode === "lydian" ||
+    mode === "mixolydian" ||
+    mode === "pentatonic-major"
+  );
+}
+
+export function getModeScaleChromas(tonic: string, mode: MusicalMode): Set<number> {
+  if (mode === "major" || mode === "minor") {
+    const keyObj =
+      mode === "major" ? Key.majorKey(tonic) : Key.minorKey(tonic).natural;
+    const notes = "scale" in keyObj ? keyObj.scale : [];
+    const chromas = new Set<number>();
+    for (const n of notes) {
+      const c = Note.chroma(n);
+      if (c !== undefined) chromas.add(c);
+    }
+    if (chromas.size > 0) return chromas;
   }
-  return chromas;
+  const tonicChroma = Note.chroma(tonic) ?? 0;
+  return new Set(MODE_INTERVALS[mode].map((off) => (tonicChroma + off) % 12));
+}
+
+function getScaleChromaSet(tonic: string, mode: MusicalMode): Set<number> {
+  return getModeScaleChromas(tonic, mode);
 }
 
 function classifyChordInSection(
@@ -191,7 +219,8 @@ function classifyChordInSection(
     .filter((c): c is number => c !== undefined);
 
   const diatonicChromas = getScaleChromaSet(section.keyTonic, section.keyMode);
-  const parallelMode = section.keyMode === "major" ? "minor" : "major";
+  const majorFamily = isMajorFamilyMode(section.keyMode);
+  const parallelMode: MusicalMode = majorFamily ? "minor" : "major";
   const parallelChromas = getScaleChromaSet(section.keyTonic, parallelMode);
 
   const allInDiatonic =
@@ -231,7 +260,7 @@ function classifyChordInSection(
 
   if (functionKind === "Chromatic") {
     if (allInDiatonic) {
-      if (section.keyMode === "major") {
+      if (majorFamily) {
         if (relSemitone === 0 || relSemitone === 4 || relSemitone === 9) {
           functionKind = "Tonic";
           functionSummary =
@@ -240,7 +269,10 @@ function classifyChordInSection(
               : "主功能代理和弦（iii / vi），提供柔和色彩延续";
         } else if (relSemitone === 2 || relSemitone === 5) {
           functionKind = "Subdominant";
-          functionSummary = "下属功能和弦（Subdominant），展开情绪与外拓空间";
+          functionSummary =
+            section.keyMode === "lydian" && relSemitone === 2
+              ? "Lydian 特征 II 大和弦（含 #4 升四度），营造漂浮奇幻的光晕色彩"
+              : "下属功能和弦（Subdominant），展开情绪与外拓空间";
         } else {
           functionKind = "Dominant";
           functionSummary = "属功能和弦（Dominant），提供回归主和弦的解决张力";
@@ -248,16 +280,22 @@ function classifyChordInSection(
       } else {
         if (relSemitone === 0 || relSemitone === 3 || relSemitone === 8) {
           functionKind = "Tonic";
-          functionSummary = "小调主功能区和弦，塑造稳定或深邃基底";
+          functionSummary = "小调/调式主功能区和弦，塑造稳定或深邃基底";
         } else if (relSemitone === 2 || relSemitone === 5) {
           functionKind = "Subdominant";
-          functionSummary = "小调下属功能和弦，推动段落发展";
+          functionSummary =
+            section.keyMode === "dorian" && relSemitone === 5
+              ? "Dorian 特征 IV 大和弦（含自然 6 音），赋予奇幻冒险的微光感"
+              : "小调下属功能和弦，推动段落发展";
         } else {
           functionKind = "Dominant";
-          functionSummary = "小调属功能区和弦，驱动和声向主音收束";
+          functionSummary =
+            section.keyMode === "phrygian" && relSemitone === 1
+              ? "Phrygian 特征 bII 和弦（含 b2 音），制造强烈异域与史诗压迫感"
+              : "小调属功能区和弦，驱动和声向主音收束";
         }
       }
-    } else if (section.keyMode === "major" && relSemitone === 5 && coreSymbol.includes("m")) {
+    } else if (majorFamily && relSemitone === 5 && coreSymbol.includes("m")) {
       functionKind = "ModalInterchange";
       romanNumeral = `ivm${coreSymbol.replace(/^[A-G][b#]?m/, "")}`;
       functionSummary = "同主音小调借用（Subdominant Minor ivm），经典的温柔/感伤半音下行收束色彩";
@@ -266,7 +304,7 @@ function classifyChordInSection(
       functionKind = "ModalInterchange";
       functionSummary = `同主音${parallelMode === "minor" ? "小调" : "大调"}借用和弦（Modal Interchange），打破顺阶单调感`;
       referenceUrl = SOUNDQUEST_REFS.modalInterchange;
-    } else if (section.keyMode === "minor" && relSemitone === 7 && parsed.quality === "Major") {
+    } else if (!majorFamily && relSemitone === 7 && parsed.quality === "Major") {
       functionKind = "Dominant";
       romanNumeral = "V7";
       functionSummary = "和声小调属和弦（升高导音），强化向小调主音的引力";

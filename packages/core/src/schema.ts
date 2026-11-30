@@ -16,6 +16,18 @@ export const SectionKindSchema = z.enum([
 ]);
 export type SectionKind = z.infer<typeof SectionKindSchema>;
 
+export const MusicalModeSchema = z.enum([
+  "major",
+  "minor",
+  "dorian",
+  "lydian",
+  "phrygian",
+  "mixolydian",
+  "pentatonic-major",
+  "pentatonic-minor",
+]);
+export type MusicalMode = z.infer<typeof MusicalModeSchema>;
+
 export const SectionSpecSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -23,7 +35,7 @@ export const SectionSpecSchema = z.object({
   startBar: z.number().int().min(1),
   barCount: z.number().int().min(1),
   keyTonic: z.string().min(1),
-  keyMode: z.enum(["major", "minor"]),
+  keyMode: MusicalModeSchema,
   timeSignature: z.tuple([z.number().int().min(1), z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)])]),
 });
 export type SectionSpec = z.infer<typeof SectionSpecSchema>;

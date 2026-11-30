@@ -6,4 +6,5 @@ export * from "./ardour-generator.js";
 export * from "./ardour-parser.js";
 export * from "./dawproject.js";
 export * from "./recipes.js";
+export * from "./motif.js";
 export * from "./opus.js";

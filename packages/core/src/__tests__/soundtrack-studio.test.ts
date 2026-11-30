@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import {
+  GENRE_RECIPES,
+  addProjectSection,
+  analyzeProjectTheory,
+  applyRecipeToSection,
+  createDefaultOmpProject,
+  developSectionArrangement,
+  generateMotifInSection,
+  getModeScaleChromas,
+  getPlayableScaleKeyboard,
+  removeProjectSection,
+  updateProjectSection,
+} from "../index.js";
+
+describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & Development)", () => {
+  it("supports Dorian, Lydian, Phrygian, and Pentatonic modes in theory & scale keyboard", () => {
+    const dorianD = getModeScaleChromas("D", "dorian");
+    // D E F G A B C -> chromas 2, 4, 5, 7, 9, 11, 0
+    expect([...dorianD].sort((a, b) => a - b)).toEqual([0, 2, 4, 5, 7, 9, 11]);
+
+    const lydianF = getModeScaleChromas("F", "lydian");
+    // F G A B C D E -> includes B (#4 = chroma 11)
+    expect(lydianF.has(11)).toBe(true);
+    expect(lydianF.has(10)).toBe(false);
+
+    const base = createDefaultOmpProject();
+    const withDorian = applyRecipeToSection(base, "sec-intro", "soundtrack-fantasy-dorian", {
+      applySceneMetadata: true,
+    });
+    const intro = withDorian.sections.find((s) => s.id === "sec-intro")!;
+    expect(intro.keyTonic).toBe("D");
+    expect(intro.keyMode).toBe("dorian");
+
+    const analysis = analyzeProjectTheory(withDorian);
+    // Second chord in D Dorian recipe is G (IV major characteristic Dorian chord)
+    expect(analysis.chords[1]?.symbol).toBe("G");
+    expect(analysis.chords[1]?.functionSummary).toContain("Dorian");
+
+    const kbd = getPlayableScaleKeyboard(intro, 4);
+    expect(kbd).toHaveLength(8);
+    expect(kbd[0]?.key).toBe("A");
+    expect(kbd[0]?.pitchName).toBe("D4");
+  });
+
+  it("applies 3/4 Waltz and 6/8 Epic soundtrack recipes cleanly with drum defaults", () => {
+    const base = createDefaultOmpProject();
+    const waltz = applyRecipeToSection(base, "sec-intro", "soundtrack-waltz-memories", {
+      applySceneMetadata: true,
+    });
+    expect(waltz.sections[0]?.timeSignature).toEqual([3, 4]);
+    expect(waltz.layers.find((l) => l.role === "drums")?.muted).toBe(true);
+    expect(waltz.layers.find((l) => l.role === "harmony")?.notes.length).toBeGreaterThan(8);
+
+    const epic = applyRecipeToSection(base, "sec-intro", "soundtrack-epic-orchestra", {
+      applySceneMetadata: true,
+    });
+    expect(epic.sections[0]?.timeSignature).toEqual([6, 8]);
+    expect(epic.layers.find((l) => l.role === "drums")?.muted).toBe(false);
+    expect(GENRE_RECIPES.filter((r) => r.workspaceMode === "soundtrack").length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("generates deterministic musical motifs anchored to section chords and develops arrangements", () => {
+    const base = createDefaultOmpProject();
+    const sparked = generateMotifInSection(base, "sec-intro", {
+      contour: "arch",
+      density: "lyrical",
+      seed: 7,
+      velocity: 86,
+    });
+    const introMelody = sparked.layers
+      .find((l) => l.role === "melody")!
+      .notes.filter((n) => n.startTick < 960 * 4 * 4);
+    expect(introMelody.length).toBeGreaterThanOrEqual(6);
+
+    // Same seed produces identical motif
+    const sparkedRepeat = generateMotifInSection(base, "sec-intro", {
+      contour: "arch",
+      density: "lyrical",
+      seed: 7,
+      velocity: 86,
+    });
+    expect(
+      sparkedRepeat.layers.find((l) => l.role === "melody")!.notes.map((n) => n.midi),
+    ).toEqual(sparked.layers.find((l) => l.role === "melody")!.notes.map((n) => n.midi));
+
+    // Development actions: arpeggiate harmony, lift octave, strip to quiet
+    const arped = developSectionArrangement(sparked, "sec-intro", "arpeggiate-harmony");
+    const introHarmony = arped.layers
+      .find((l) => l.role === "harmony")!
+      .notes.filter((n) => n.startTick < 960 * 4 * 4);
+    expect(introHarmony.length).toBe(32); // 4 bars * 8 eighth-notes
+
+    const lifted = developSectionArrangement(arped, "sec-intro", "lift-melody-octave");
+    const firstBefore = introMelody[0]!.midi;
+    const firstAfter = lifted.layers.find((l) => l.role === "melody")!.notes[0]!.midi;
+    expect(firstAfter).toBe(firstBefore + 12);
+
+    const quiet = developSectionArrangement(lifted, "sec-intro", "strip-to-quiet");
+    expect(
+      quiet.layers.find((l) => l.role === "drums")!.notes.filter((n) => n.startTick < 960 * 4 * 4),
+    ).toHaveLength(0);
+  });
+
+  it("supports adding, updating (time signature/mode), and removing sections cleanly", () => {
+    const base = createDefaultOmpProject();
+    const added = addProjectSection(base, {
+      name: "Outro",
+      kind: "Outro",
+      barCount: 4,
+      keyTonic: "F",
+      keyMode: "lydian",
+      timeSignature: [3, 4],
+    });
+    expect(added.project.sections).toHaveLength(3);
+    expect(added.project.sections[2]?.startBar).toBe(9);
+    expect(added.project.chords.length).toBe(12);
+
+    const edited = updateProjectSection(added.project, "sec-intro", {
+      keyMode: "dorian",
+      timeSignature: [3, 4],
+    });
+    expect(edited.sections[0]?.timeSignature).toEqual([3, 4]);
+    // Intro shrank from 4*3840 (15360) to 4*2880 (11520), so Chorus first chord shifts by -3840
+    expect(edited.chords[4]?.startTick).toBe(11520);
+
+    const removed = removeProjectSection(edited, added.newSectionId);
+    expect(removed.sections).toHaveLength(2);
+    expect(removed.chords.length).toBe(8);
+  });
+});
