@@ -17,8 +17,9 @@ function runNode(scriptPath, args) {
 }
 
 if (mode === "typecheck") {
-  runNode(tscBin, ["-p", "packages/core/tsconfig.json", "--noEmit"]);
-  runNode(tscBin, ["-p", "packages/showcase-builder/tsconfig.json", "--noEmit"]);
+  // Emit fresh declarations for workspace libraries so downstream apps always typecheck against latest exports
+  runNode(tscBin, ["-p", "packages/core/tsconfig.json", "--emitDeclarationOnly"]);
+  runNode(tscBin, ["-p", "packages/showcase-builder/tsconfig.json", "--emitDeclarationOnly"]);
   runNode(tscBin, ["-p", "apps/server/tsconfig.json", "--noEmit"]);
   runNode(tscBin, ["-p", "apps/studio-web/tsconfig.json", "--noEmit"]);
   console.log("[typecheck] All 4 workspace packages passed strict TypeScript check.");

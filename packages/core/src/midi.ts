@@ -10,6 +10,39 @@ export interface MidiNoteUuidMapEntry {
   lyric?: string;
 }
 
+export type DrumMapTarget = "gm-standard" | "salamander-drumkit" | "drumgizmo-crocell";
+
+export interface MidiExportOptions {
+  drumMapTarget?: DrumMapTarget;
+}
+
+const DRUM_MAP_OFFSETS: Record<DrumMapTarget, Record<number, number>> = {
+  "gm-standard": {},
+  // Salamander Drumkit maps alternative snare rim / ride / crash articulations on specific keys
+  "salamander-drumkit": {
+    36: 36, // Kick
+    38: 40, // Electric/Acoustic Snare center articulation
+    42: 42, // Closed HH
+    46: 46, // Open HH
+    49: 49, // Crash 1
+    51: 51, // Ride 1
+  },
+  // DrumGizmo CrocellKit standard General/Crocell MIDI mapping adjustments
+  "drumgizmo-crocell": {
+    36: 35, // Primary Kick B0
+    38: 38, // Snare center D1
+    42: 42, // HiHat closed F#1
+    46: 46, // HiHat open A#1
+    49: 49, // Crash left C#2
+    51: 51, // Ride D#2
+  },
+};
+
+export function remapDrumMidiNote(midi: number, target: DrumMapTarget = "gm-standard"): number {
+  const map = DRUM_MAP_OFFSETS[target];
+  return map[midi] ?? midi;
+}
+
 export interface MidiExportBundle {
   midiBytes: Uint8Array;
   noteUuidMap: MidiNoteUuidMapEntry[];
@@ -64,8 +97,12 @@ function textMetaEvent(metaType: number, text: string): number[] {
  * containing Section Markers, Time Signatures, Tempo, Layer names, Lyric Meta Events (FF 05),
  * and a companion Note UUID mapping list for deterministic handoff tracking.
  */
-export function exportProjectToMidi(project: OmpProject): MidiExportBundle {
+export function exportProjectToMidi(
+  project: OmpProject,
+  options?: MidiExportOptions,
+): MidiExportBundle {
   const ppq = project.ppq;
+  const drumTarget = options?.drumMapTarget ?? "gm-standard";
   const mpqn = Math.round(60_000_000 / project.bpm);
 
   // Track 0: Conductor Track (Tempo + Section Time Signatures + Section & Chord Markers)
@@ -123,6 +160,8 @@ export function exportProjectToMidi(project: OmpProject): MidiExportBundle {
     ];
 
     for (const note of layer.notes) {
+      const mappedMidi =
+        layer.role === "drums" ? remapDrumMidiNote(note.midi, drumTarget) : note.midi;
       if (note.lyric) {
         // Lyric Meta Event (FF 05) per P2-4
         trackEvents.push({
@@ -135,20 +174,20 @@ export function exportProjectToMidi(project: OmpProject): MidiExportBundle {
       trackEvents.push({
         tick: note.startTick,
         order: 2,
-        data: [0x90 | channelIdx, note.midi & 0x7f, note.velocity & 0x7f],
+        data: [0x90 | channelIdx, mappedMidi & 0x7f, note.velocity & 0x7f],
       });
       // Note Off (order 0 at end tick so back-to-back repeated notes retrigger cleanly)
       trackEvents.push({
         tick: note.startTick + note.durationTicks,
         order: 0,
-        data: [0x80 | channelIdx, note.midi & 0x7f, 0x00],
+        data: [0x80 | channelIdx, mappedMidi & 0x7f, 0x00],
       });
 
       noteUuidMap.push({
         noteId: note.id,
         layerRole: layer.role,
         midiChannel: layer.midiChannel,
-        midi: note.midi,
+        midi: mappedMidi,
         startTick: note.startTick,
         durationTicks: note.durationTicks,
         lyric: note.lyric,

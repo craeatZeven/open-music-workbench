@@ -61,6 +61,12 @@ export interface AnalyzedNote {
 export interface ProjectTheoryAnalysis {
   chords: AnalyzedChord[];
   melodyNotes: AnalyzedNote[];
+  /** Dual-axis theory analysis across all pitched layers (drums layer explicitly excluded per PRD 2.3) */
+  pitchedLayerNotes: {
+    bass: AnalyzedNote[];
+    harmony: AnalyzedNote[];
+    melody: AnalyzedNote[];
+  };
   summaryStats: {
     totalChords: number;
     secondaryDominantCount: number;
@@ -451,22 +457,32 @@ export function analyzeProjectTheory(project: OmpProject): ProjectTheoryAnalysis
     return classifyChordInSection(ch, sec);
   });
 
-  const melodyLayer = project.layers.find((l) => l.role === "melody");
-  const sortedNotes = [...(melodyLayer?.notes ?? [])].sort(
-    (a, b) => a.startTick - b.startTick || a.midi - b.midi,
-  );
-
-  const analyzedMelodyNotes = sortedNotes.map((note) => {
-    const sec = findSectionAtTick(sectionRanges, note.startTick);
-    const activeChord = sortedChords.find(
-      (ch) => note.startTick >= ch.startTick && note.startTick < ch.startTick + ch.durationTicks,
+  const analyzeRole = (role: "bass" | "harmony" | "melody"): AnalyzedNote[] => {
+    const layer = project.layers.find((l) => l.role === role);
+    const sorted = [...(layer?.notes ?? [])].sort(
+      (a, b) => a.startTick - b.startTick || a.midi - b.midi,
     );
-    return analyzeMelodyNote(note, sec, activeChord);
-  });
+    return sorted.map((note) => {
+      const sec = findSectionAtTick(sectionRanges, note.startTick);
+      const activeChord = sortedChords.find(
+        (ch) => note.startTick >= ch.startTick && note.startTick < ch.startTick + ch.durationTicks,
+      );
+      return analyzeMelodyNote(note, sec, activeChord);
+    });
+  };
+
+  const analyzedBassNotes = analyzeRole("bass");
+  const analyzedHarmonyNotes = analyzeRole("harmony");
+  const analyzedMelodyNotes = analyzeRole("melody");
 
   return {
     chords: analyzedChords,
     melodyNotes: analyzedMelodyNotes,
+    pitchedLayerNotes: {
+      bass: analyzedBassNotes,
+      harmony: analyzedHarmonyNotes,
+      melody: analyzedMelodyNotes,
+    },
     summaryStats: {
       totalChords: analyzedChords.length,
       secondaryDominantCount: analyzedChords.filter((c) => c.functionKind === "SecondaryDominant").length,

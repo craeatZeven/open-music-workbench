@@ -12,13 +12,33 @@ import {
   createDefaultOmpProject,
   evaluateBomAndBadges,
   exportProjectToMidi,
+  exportToDawProject,
+  generateArdourSeedSession,
   generateCreditsMarkdown,
+  rewriteHardcodedPathsInArdourXml,
   type AssetsLock,
+  type DrumMapTarget,
   type HandoffState,
   type OmpProject,
 } from "@omp/core";
-import { compileSingleTrackShowcase } from "@omp/showcase-builder";
-import { detectFfmpeg, runReleaseQualityControl, type FullAudioQcReport } from "./ffmpeg-qc.js";
+import {
+  compileAlbumShowcaseIndex,
+  compileSingleTrackShowcase,
+  type ShowcaseStemTrackInput,
+} from "@omp/showcase-builder";
+import { collectArdourSessionReadOnly } from "./ardour-watcher.js";
+import {
+  detectFfmpeg,
+  measureEbur128WithFfmpeg,
+  runReleaseQualityControl,
+  transcodeToOpusPreview,
+  type FullAudioQcReport,
+} from "./ffmpeg-qc.js";
+import {
+  detectArdourBinary,
+  generateArdourHeadlessLuaScript,
+  runPhaseInversionNullTest,
+} from "./null-test.js";
 import {
   enforceLocalSandboxSecurity,
   generateSessionToken,
@@ -26,6 +46,8 @@ import {
 } from "./security.js";
 import {
   computeAudioDualHashes,
+  encodeStereo16BitWav,
+  parseWavBuffer,
   sha256Hex,
   synthesizeDemoReleaseFromProject,
 } from "./wav-utils.js";
@@ -255,6 +277,140 @@ export async function createWorkbenchServer(
     return { handoff };
   });
 
+  app.post("/api/handoff/ardour-seed", async (req, reply) => {
+    const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
+    const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+    const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+
+    const ardourRoot = resolveSafeSubpath(options.songDir, "daw/ardour-session");
+    const seed = generateArdourSeedSession(project, {
+      drumMapTarget: body.drumMapTarget ?? "salamander-drumkit",
+    });
+
+    const targetSessionFile = path.join(ardourRoot, seed.sessionFileRelativePath);
+    if (await fileExists(targetSessionFile)) {
+      return reply.code(409).send({
+        error: "ARDOUR_SESSION_ALREADY_EXISTS",
+        message: "检测到 daw/ardour-session/ 下已存在 Ardour 会话，严格执行单向交接不覆盖铁律（请使用增量 MIDI 导出）。",
+      });
+    }
+
+    if (await fileExists(ardourRoot)) {
+      const existingEntries = await readdir(ardourRoot);
+      if (existingEntries.some((f) => f.endsWith(".pending") || f.endsWith(".lock"))) {
+        return reply.code(409).send({
+          error: "ARDOUR_SESSION_LOCKED",
+          message: "检测到 Ardour 正在打开或保存会话 (.pending/.lock)，禁止写入。",
+        });
+      }
+    }
+
+    for (const dir of seed.directories) {
+      await mkdir(resolveSafeSubpath(ardourRoot, dir), { recursive: true });
+    }
+    for (const file of seed.files) {
+      await atomicWriteFile(resolveSafeSubpath(ardourRoot, file.relativePath), file.content);
+    }
+
+    const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
+    const handoff = HandoffStateSchema.parse(JSON.parse(await readFile(handoffPath, "utf-8")));
+    handoff.currentStage = "production";
+    handoff.compositionFrozen = true;
+    await atomicWriteFile(handoffPath, JSON.stringify(handoff, null, 2));
+
+    return {
+      ok: true,
+      sessionRelativePath: `daw/ardour-session/${seed.sessionFileRelativePath}`,
+      fileCount: seed.files.length,
+    };
+  });
+
+  app.post("/api/handoff/dawproject", async (req) => {
+    const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
+    const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+    const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
+    const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+    const handoff = HandoffStateSchema.parse(JSON.parse(await readFile(handoffPath, "utf-8")));
+
+    const rev = Math.max(1, handoff.latestRevision + 1);
+    const outRelPath = `handoff/v${rev}/${project.id}.dawproject`;
+    const bundle = exportToDawProject(project, { drumMapTarget: body.drumMapTarget });
+    await atomicWriteFile(resolveSafeSubpath(options.songDir, outRelPath), bundle.dawProjectBytes);
+
+    return {
+      ok: true,
+      dawProjectRelativePath: outRelPath,
+      eligibleBadgeCeiling: bundle.eligibleBadgeCeiling,
+      sizeBytes: bundle.dawProjectBytes.byteLength,
+    };
+  });
+
+  let lastArdourSha256: string | undefined;
+
+  app.post("/api/daw/ardour/collect", async () => {
+    const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+    const lockPath = resolveSafeSubpath(options.songDir, "assets.lock.json");
+    const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+    const currentLock = AssetsLockSchema.parse(JSON.parse(await readFile(lockPath, "utf-8")));
+
+    const collected = await collectArdourSessionReadOnly({
+      songDir: options.songDir,
+      currentLock,
+      previousSessionSha256: lastArdourSha256,
+    });
+
+    if (collected.status === "collected" && collected.updatedLock) {
+      lastArdourSha256 = collected.sessionSha256 ?? undefined;
+      await atomicWriteFile(lockPath, JSON.stringify(collected.updatedLock, null, 2));
+      const scannedSamples = await scanSongSamples(options.songDir);
+      const registeredPaths = new Set(collected.updatedLock.assets.map((a) => a.relativePath));
+      const unregistered = [
+        ...scannedSamples.map((s) => s.relativePath).filter((p) => !registeredPaths.has(p)),
+        ...(collected.unregisteredArdourAudioSources ?? []),
+      ];
+      const report = evaluateBomAndBadges(project, collected.updatedLock, unregistered);
+      return {
+        status: collected.status,
+        sessionRelativePath: collected.sessionRelativePath,
+        parsedSummary: {
+          formatVersion: collected.parsed?.formatVersion,
+          routeCount: collected.parsed?.routes.length ?? 0,
+          sourceCount: collected.parsed?.sources.length ?? 0,
+          hardcodedPathWarnings: collected.parsed?.hardcodedPathWarnings ?? [],
+        },
+        discoveredPluginCount: collected.discoveredPluginCount,
+        unregisteredArdourAudioSources: collected.unregisteredArdourAudioSources,
+        report,
+        lock: collected.updatedLock,
+      };
+    }
+
+    return collected;
+  });
+
+  app.post("/api/daw/ardour/relativize-paths", async (req, reply) => {
+    const ardourDir = resolveSafeSubpath(options.songDir, "daw/ardour-session");
+    if (!(await fileExists(ardourDir))) {
+      return reply.code(404).send({ error: "No daw/ardour-session directory found" });
+    }
+    const entries = await readdir(ardourDir);
+    if (entries.some((f) => f.endsWith(".pending") || f.endsWith(".lock"))) {
+      return reply.code(409).send({ error: "Ardour session is currently locked/open" });
+    }
+    const ardourFile = entries.find((f) => f.endsWith(".ardour") && !f.endsWith(".bak"));
+    if (!ardourFile) {
+      return reply.code(404).send({ error: "No .ardour session file found" });
+    }
+    const full = path.join(ardourDir, ardourFile);
+    const xml = await readFile(full, "utf-8");
+    const { rewrittenXml, rewrittenCount } = rewriteHardcodedPathsInArdourXml(xml);
+    if (rewrittenCount > 0) {
+      await atomicWriteFile(full, rewrittenXml);
+      lastArdourSha256 = undefined;
+    }
+    return { ok: true, rewrittenCount };
+  });
+
   app.get("/api/bom", async () => {
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const lockPath = resolveSafeSubpath(options.songDir, "assets.lock.json");
@@ -348,6 +504,71 @@ export async function createWorkbenchServer(
     return { qcReport };
   });
 
+  app.post("/api/repro/null-test", async (req) => {
+    const body = (req.body as { thresholdDb?: number } | undefined) ?? {};
+    const thresholdDb = body.thresholdDb ?? -60;
+
+    const masterPath = resolveSafeSubpath(options.songDir, "release/v1.0/master.wav");
+    const rerenderPath = resolveSafeSubpath(options.songDir, "build/rerender-master.wav");
+    const masterBytes = new Uint8Array(await readFile(masterPath));
+    const ardourBinary = await detectArdourBinary();
+
+    // Generate helper Lua script if Ardour session directory exists
+    const ardourDir = resolveSafeSubpath(options.songDir, "daw/ardour-session");
+    if (await fileExists(ardourDir)) {
+      const luaScript = generateArdourHeadlessLuaScript("../../build/rerender-master.wav");
+      await atomicWriteFile(path.join(ardourDir, "headless-rerender.lua"), luaScript);
+    }
+
+    let candidateBytes: Uint8Array;
+    let comparisonMode: "rerendered-master-vs-master" | "summed-stems-vs-master" =
+      "rerendered-master-vs-master";
+
+    if (await fileExists(rerenderPath)) {
+      candidateBytes = new Uint8Array(await readFile(rerenderPath));
+    } else {
+      comparisonMode = "summed-stems-vs-master";
+      const stemsDir = resolveSafeSubpath(options.songDir, "release/v1.0/stems");
+      const stemEntries = (await readdir(stemsDir)).filter((f) => f.toLowerCase().endsWith(".wav")).sort();
+      const masterInfo = parseWavBuffer(masterBytes);
+      const sumL = new Float32Array(masterInfo.frameCount);
+      const sumR = new Float32Array(masterInfo.frameCount);
+
+      for (const sf of stemEntries) {
+        const sb = new Uint8Array(await readFile(path.join(stemsDir, sf)));
+        const dv = new DataView(sb.buffer, sb.byteOffset, sb.byteLength);
+        // Standard 44-byte 16-bit stereo header fast-path or mono fallback
+        const parsed = parseWavBuffer(sb);
+        if (parsed.bitsPerSample === 16 && parsed.numChannels === 2 && sb.byteLength >= 44 + parsed.frameCount * 4) {
+          const dataOffset = sb.byteLength - parsed.frameCount * 4;
+          for (let i = 0; i < Math.min(masterInfo.frameCount, parsed.frameCount); i++) {
+            sumL[i]! += dv.getInt16(dataOffset + i * 4, true) / 32767;
+            sumR[i]! += dv.getInt16(dataOffset + i * 4 + 2, true) / 32767;
+          }
+        } else {
+          for (let i = 0; i < Math.min(masterInfo.frameCount, parsed.frameCount); i++) {
+            sumL[i]! += parsed.monoSumSamples[i]!;
+            sumR[i]! += parsed.monoSumSamples[i]!;
+          }
+        }
+      }
+      candidateBytes = encodeStereo16BitWav(sumL, sumR, masterInfo.sampleRate);
+    }
+
+    const result = runPhaseInversionNullTest(masterBytes, candidateBytes, {
+      thresholdDb,
+      comparisonMode,
+      ardourBinary,
+    });
+
+    await atomicWriteFile(
+      resolveSafeSubpath(options.songDir, "build/null-test-report.json"),
+      JSON.stringify(result, null, 2),
+    );
+
+    return result;
+  });
+
   app.post("/api/showcase/build", async (req) => {
     const body = (req.body as { storageBaseUrl?: string } | undefined) ?? {};
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
@@ -385,13 +606,43 @@ export async function createWorkbenchServer(
     }
 
     const openStemFiles: Array<{ fileName: string; data: Uint8Array }> = [];
+    const stemPreviewTracks: ShowcaseStemTrackInput[] = [];
+    const stemsOutDir = path.join(audioDir, "stems");
+    await mkdir(stemsOutDir, { recursive: true });
+    const ffmpeg = await detectFfmpeg(options.workspaceRoot);
+
     for (const stem of lock.stems) {
       if (!stem.publishAsOpenStem) continue;
       const stemPath = resolveSafeSubpath(options.songDir, `release/v1.0/stems/${stem.fileName}`);
       if (await fileExists(stemPath)) {
+        const rawBytes = new Uint8Array(await readFile(stemPath));
         openStemFiles.push({
           fileName: stem.fileName,
-          data: new Uint8Array(await readFile(stemPath)),
+          data: rawBytes,
+        });
+        const wavParsed = parseWavBuffer(rawBytes);
+        const stemSlug = stem.fileName.replace(/\.wav$/i, "");
+        let stemAudioRel = `audio/stems/${stemSlug}.opus`;
+        let stemTp: number | null = null;
+
+        if (ffmpeg.available && ffmpeg.binaryPath) {
+          const outOpus = path.join(stemsOutDir, `${stemSlug}.opus`);
+          await transcodeToOpusPreview(ffmpeg.binaryPath, stemPath, outOpus);
+          const ebu = await measureEbur128WithFfmpeg(ffmpeg.binaryPath, outOpus);
+          stemTp = ebu.truePeakDbtp;
+        } else {
+          const outWav = path.join(stemsOutDir, `${stemSlug}.wav`);
+          await copyFile(stemPath, outWav);
+          stemAudioRel = `audio/stems/${stemSlug}.wav`;
+        }
+
+        stemPreviewTracks.push({
+          id: stem.id,
+          label: stem.fileName,
+          layerRole: stem.layerRole,
+          audioFile: stemAudioRel,
+          waveformPeaks: wavParsed.waveformPeaks,
+          truePeakDbtp: stemTp,
         });
       }
     }
@@ -413,11 +664,31 @@ export async function createWorkbenchServer(
       creditsMarkdown,
       masterPreviewAudioFile: masterPreviewFile,
       waveformPeaks: qcReport.waveformPeaks,
+      stemPreviewTracks,
       openStemFiles,
       storageBaseUrl: body.storageBaseUrl,
     });
 
+    const albumHtml = compileAlbumShowcaseIndex({
+      albumTitle: `${project.artist} · 开源音乐作品集`,
+      tracks: [
+        {
+          id: project.id,
+          title: project.title,
+          artist: project.artist,
+          bpm: project.bpm,
+          genreTags: project.genreTags,
+          opennessBadge: bomReport.opennessBadge,
+          theoryAnnotatedBadge: bomReport.theoryAnnotatedBadge,
+          requiresShareAlikeTag: bomReport.requiresShareAlikeTag,
+          masterLicense: lock.chosenProjectLicenses.master,
+          trackHref: "index.html",
+        },
+      ],
+    });
+
     await atomicWriteFile(path.join(distDir, "index.html"), built.indexHtml);
+    await atomicWriteFile(path.join(distDir, "album.html"), albumHtml);
     await atomicWriteFile(path.join(distDir, "showcase-data.json"), built.showcaseDataJson);
     await atomicWriteFile(
       path.join(downloadsDir, `${project.id}-open-pack.zip`),
@@ -427,8 +698,10 @@ export async function createWorkbenchServer(
     return {
       ok: true,
       showcaseUrl: "/showcase/index.html",
+      albumUrl: "/showcase/album.html",
       opennessBadge: bomReport.opennessBadge,
       qcPassed: qcReport.passed,
+      opusStemCount: stemPreviewTracks.length,
       zipSizeBytes: built.openPackageZipBytes.byteLength,
     };
   });

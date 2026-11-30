@@ -9,6 +9,7 @@ import {
   createWorkbenchServer,
   encodeStereo16BitWav,
   parseWavBuffer,
+  runPhaseInversionNullTest,
 } from "../index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,5 +168,112 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
     });
     expect(bomAfterUnreg.json().report.opennessBadge).toBe("None");
     expect(bomAfterUnreg.json().unregistered).toContain("assets/samples/mystery-loop.wav");
+    await rm(path.join(tmpSongDir, "assets", "samples", "mystery-loop.wav"), { force: true });
   }, 30000);
+
+  it("completes Phase 2 flow: Ardour Seed + Anti-Overwrite + Read-Only Collect + Multitrack Opus + Null Test", async () => {
+    // 1. Seed Ardour 8 session directory
+    const seedRes = await appInstance.inject({
+      method: "POST",
+      url: "/api/handoff/ardour-seed",
+      headers: {
+        host: "127.0.0.1:4321",
+        "x-omp-token": sessionToken,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ drumMapTarget: "salamander-drumkit" }),
+    });
+    expect(seedRes.statusCode).toBe(200);
+    expect(seedRes.json().sessionRelativePath).toContain(".ardour");
+
+    // 2. Second seed attempt MUST return 409 Conflict (never overwrite existing DAW session)
+    const overwriteAttempt = await appInstance.inject({
+      method: "POST",
+      url: "/api/handoff/ardour-seed",
+      headers: {
+        host: "127.0.0.1:4321",
+        "x-omp-token": sessionToken,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({}),
+    });
+    expect(overwriteAttempt.statusCode).toBe(409);
+    expect(overwriteAttempt.json().error).toBe("ARDOUR_SESSION_ALREADY_EXISTS");
+
+    // 3. Read-only Ardour session collection discovers Sfizz & Surge XT open LV2 plugins -> 100% Reproducible
+    const collectRes = await appInstance.inject({
+      method: "POST",
+      url: "/api/daw/ardour/collect",
+      headers: { host: "127.0.0.1:4321", "x-omp-token": sessionToken },
+    });
+    expect(collectRes.statusCode).toBe(200);
+    expect(collectRes.json().status).toBe("collected");
+    expect(collectRes.json().discoveredPluginCount).toBeGreaterThanOrEqual(2);
+    expect(collectRes.json().report.opennessBadge).toBe("100% Reproducible");
+
+    // Repeat scan with identical content SHA-256 returns "unchanged"
+    const repeatCollect = await appInstance.inject({
+      method: "POST",
+      url: "/api/daw/ardour/collect",
+      headers: { host: "127.0.0.1:4321", "x-omp-token": sessionToken },
+    });
+    expect(repeatCollect.json().status).toBe("unchanged");
+
+    // 4. Export .dawproject open package
+    const dawProjRes = await appInstance.inject({
+      method: "POST",
+      url: "/api/handoff/dawproject",
+      headers: {
+        host: "127.0.0.1:4321",
+        "x-omp-token": sessionToken,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({}),
+    });
+    expect(dawProjRes.statusCode).toBe(200);
+    expect(dawProjRes.json().eligibleBadgeCeiling).toBe("Open Stems");
+
+    // 5. Phase-Inversion Null Test (both API endpoint & drifted signal rejection)
+    const nullRes = await appInstance.inject({
+      method: "POST",
+      url: "/api/repro/null-test",
+      headers: {
+        host: "127.0.0.1:4321",
+        "x-omp-token": sessionToken,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ thresholdDb: -60 }),
+    });
+    expect(nullRes.statusCode).toBe(200);
+    expect(nullRes.json().reproduciblePassed).toBe(true);
+    expect(nullRes.json().residualRmsDb).toBeLessThanOrEqual(-60);
+
+    // Direct unit check on drifted/tampered audio failing Null Test
+    const refWav = encodeStereo16BitWav(new Float32Array([0.5, -0.5, 0.25]), new Float32Array([0.5, -0.5, 0.25]));
+    const driftedWav = encodeStereo16BitWav(new Float32Array([0.5, -0.35, 0.25]), new Float32Array([0.5, -0.5, 0.25]));
+    const failedNull = runPhaseInversionNullTest(refWav, driftedWav, { thresholdDb: -60 });
+    expect(failedNull.reproduciblePassed).toBe(false);
+
+    // 6. Multitrack Opus Showcase + Album Index verification
+    const showcaseRes = await appInstance.inject({
+      method: "POST",
+      url: "/api/showcase/build",
+      headers: {
+        host: "127.0.0.1:4321",
+        "x-omp-token": sessionToken,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({}),
+    });
+    expect(showcaseRes.statusCode).toBe(200);
+    expect(showcaseRes.json().opusStemCount).toBe(4);
+
+    const albumRes = await appInstance.inject({
+      method: "GET",
+      url: "/showcase/album.html",
+      headers: { host: "127.0.0.1:4321" },
+    });
+    expect(albumRes.statusCode).toBe(200);
+    expect(albumRes.body).toContain("开源音乐作品集");
+  }, 45000);
 });

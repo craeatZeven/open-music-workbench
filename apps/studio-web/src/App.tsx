@@ -1,24 +1,45 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  GENRE_RECIPES,
+  THEORY_GLOSSARY,
   analyzeProjectTheory,
+  applyRecipeToSection,
   createDefaultOmpProject,
   evaluateBomAndBadges,
   type AnalyzedNote,
   type AssetsLock,
   type BomEvaluationReport,
   type HandoffState,
+  type LayerRole,
   type LicenseCategory,
   type OmpProject,
+  type TheoryGlossaryCard,
 } from "@omp/core";
 import { playPreviewNote, playProjectWebPreview, stopWebPreview } from "./audio-engine.js";
 
 type ActiveTab = "compose" | "bom" | "qc" | "showcase";
 
-const PITCH_ROWS = [81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 69, 67]; // A5 down to G4
+const LAYER_PITCH_ROWS: Record<LayerRole, number[]> = {
+  melody: [81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 69, 67],
+  harmony: [72, 71, 69, 68, 67, 65, 64, 62, 60, 59, 57, 55],
+  bass: [52, 50, 48, 47, 45, 43, 41, 40, 38, 36],
+  drums: [51, 49, 46, 42, 38, 36],
+};
+
+const DRUM_ROW_LABELS: Record<number, string> = {
+  51: "Ride (51)",
+  49: "Crash (49)",
+  46: "OpenHH(46)",
+  42: "ClosHH(42)",
+  38: "Snare (38)",
+  36: "Kick (36)",
+};
+
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-function midiLabel(m: number): string {
-  return `${NOTE_NAMES[m % 12]}${Math.floor(m / 12) - 1}`;
+function rowLabel(midi: number, role: LayerRole): string {
+  if (role === "drums") return DRUM_ROW_LABELS[midi] ?? `Drum ${midi}`;
+  return `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
 }
 
 const ROLE_COLORS: Record<string, string> = {
@@ -30,6 +51,13 @@ const ROLE_COLORS: Record<string, string> = {
 
 export function App() {
   const [tab, setTab] = useState<ActiveTab>("compose");
+  const [activeLayerRole, setActiveLayerRole] = useState<LayerRole>("melody");
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string>(GENRE_RECIPES[0]!.id);
+  const [selectedSectionId, setSelectedSectionId] = useState<string>("sec-intro");
+  const [activeGlossary, setActiveGlossary] = useState<TheoryGlossaryCard | null>(
+    THEORY_GLOSSARY["FourLayerArchitecture"] ?? null,
+  );
+
   const [token, setToken] = useState<string>("");
   const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean>(false);
   const [ffmpegVersion, setFfmpegVersion] = useState<string>("");
@@ -45,6 +73,7 @@ export function App() {
   const [creditsMd, setCreditsMd] = useState<string>("");
   const [registryEntries, setRegistryEntries] = useState<Array<Record<string, unknown>>>([]);
   const [qcReport, setQcReport] = useState<Record<string, any> | null>(null);
+  const [nullTestReport, setNullTestReport] = useState<Record<string, any> | null>(null);
   const [showcaseUrl, setShowcaseUrl] = useState<string | null>(null);
   const [storageBaseUrl, setStorageBaseUrl] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("正在连接本地 127.0.0.1 安全守护服务...");
@@ -52,7 +81,6 @@ export function App() {
   const [playTick, setPlayTick] = useState<number>(0);
   const [hoveredNote, setHoveredNote] = useState<AnalyzedNote | null>(null);
 
-  // New sample quick-register state
   const [newSampleTitle, setNewSampleTitle] = useState("");
   const [newSampleAuthor, setNewSampleAuthor] = useState("");
   const [newSampleUrl, setNewSampleUrl] = useState("https://freesound.org/");
@@ -60,10 +88,11 @@ export function App() {
   const [newSampleSpdx, setNewSampleSpdx] = useState("CC-BY-4.0");
 
   const theory = useMemo(() => analyzeProjectTheory(project), [project]);
-  const noteAnalysisMap = useMemo(
-    () => new Map(theory.melodyNotes.map((n) => [n.noteId, n])),
-    [theory],
-  );
+  const activeLayerAnalysisMap = useMemo(() => {
+    if (activeLayerRole === "drums") return new Map<string, AnalyzedNote>();
+    const list = theory.pitchedLayerNotes[activeLayerRole] ?? [];
+    return new Map(list.map((n) => [n.noteId, n]));
+  }, [theory, activeLayerRole]);
 
   useEffect(() => {
     void (async () => {
@@ -84,6 +113,9 @@ export function App() {
           const pd = await projRes.json();
           setProject(pd.project);
           setHandoff(pd.handoff);
+          if (pd.project.sections?.[0]?.id) {
+            setSelectedSectionId(pd.project.sections[0].id);
+          }
         }
         if (bomRes.ok) {
           const bd = await bomRes.json();
@@ -97,7 +129,7 @@ export function App() {
         }
         setStatusMsg("已连接本地沙箱守护服务 (127.0.0.1)");
       } catch {
-        setStatusMsg("独立纯前端演示模式（启动 `pnpm dev:server` 可解锁磁盘保存、FFmpeg 质检与展厅编译）");
+        setStatusMsg("独立纯前端演示模式（启动 `pnpm dev` 可解锁磁盘保存、Ardour 桥接与展厅编译）");
       }
     })();
     return () => stopWebPreview();
@@ -112,8 +144,23 @@ export function App() {
       body: JSON.stringify(nextProject),
     });
     if (res.ok) {
-      setStatusMsg("✅ 作曲域 project.omp.json 已原子保存");
+      setStatusMsg("✅ 作曲域 4 层工程 project.omp.json 已原子保存");
     }
+  }
+
+  function handleApplyRecipe() {
+    if (handoff.compositionFrozen) return;
+    const updated = applyRecipeToSection(project, selectedSectionId, selectedRecipeId);
+    void saveProjectToDisk(updated);
+    setStatusMsg("✨ 已将所选流派和弦与四层编曲律动配方写入目标段落（保留主旋律）");
+  }
+
+  function toggleLayerMute(role: LayerRole) {
+    const next: OmpProject = {
+      ...project,
+      layers: project.layers.map((l) => (l.role === role ? { ...l, muted: !l.muted } : l)),
+    };
+    void saveProjectToDisk(next);
   }
 
   function updateChordSymbol(chordId: string, symbol: string) {
@@ -125,27 +172,30 @@ export function App() {
     void saveProjectToDisk(next);
   }
 
-  function toggleMelodyStep(midi: number, halfBarIdx: number) {
+  function toggleLayerStep(midi: number, halfBarIdx: number) {
     if (handoff.compositionFrozen) return;
-    const stepTicks = project.ppq * 2; // Half-bar grid (16 steps across 8 bars)
+    const stepTicks = project.ppq * 2;
     const startTick = halfBarIdx * stepTicks;
-    const melodyLayer = project.layers.find((l) => l.role === "melody")!;
-    const existing = melodyLayer.notes.find(
+    const layer = project.layers.find((l) => l.role === activeLayerRole)!;
+    const existing = layer.notes.find(
       (n) => n.midi === midi && Math.abs(n.startTick - startTick) < 120,
     );
 
     let updatedNotes;
     if (existing) {
-      updatedNotes = melodyLayer.notes.filter((n) => n.id !== existing.id);
+      updatedNotes = layer.notes.filter((n) => n.id !== existing.id);
     } else {
-      playPreviewNote(midi);
+      playPreviewNote(midi, activeLayerRole);
+      const keepPolyphony = activeLayerRole === "drums" || activeLayerRole === "harmony";
       updatedNotes = [
-        ...melodyLayer.notes.filter((n) => Math.abs(n.startTick - startTick) >= 120),
+        ...(keepPolyphony
+          ? layer.notes
+          : layer.notes.filter((n) => Math.abs(n.startTick - startTick) >= 120)),
         {
-          id: `n-${crypto.randomUUID().slice(0, 8)}`,
+          id: `${activeLayerRole.slice(0, 2)}-${crypto.randomUUID().slice(0, 8)}`,
           midi,
           startTick,
-          durationTicks: stepTicks,
+          durationTicks: activeLayerRole === "drums" ? project.ppq : stepTicks,
           velocity: 95,
         },
       ];
@@ -154,7 +204,7 @@ export function App() {
     const next: OmpProject = {
       ...project,
       layers: project.layers.map((l) =>
-        l.role === "melody" ? { ...l, notes: updatedNotes } : l,
+        l.role === activeLayerRole ? { ...l, notes: updatedNotes } : l,
       ),
     };
     void saveProjectToDisk(next);
@@ -169,7 +219,51 @@ export function App() {
     if (res.ok) {
       const data = await res.json();
       setHandoff(data.handoff);
-      setStatusMsg(`🚀 已单向增量导出至 ${data.midiRelativePath}（共 ${data.noteCount} 颗 UUID 锚定音符，作曲域已冻结防双源冲突）`);
+      setStatusMsg(`🚀 已单向增量导出至 ${data.midiRelativePath}（作曲域已冻结）`);
+    }
+  }
+
+  async function generateArdourSeed() {
+    if (!token) return;
+    const res = await fetch("/api/handoff/ardour-seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+      body: JSON.stringify({ drumMapTarget: "salamander-drumkit" }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setStatusMsg(`🎛️ 已生成 Ardour 8 种子会话目录：${data.sessionRelativePath}（含 4 轨 MIDI 与 Sfizz/Surge XT LV2 节点）`);
+    } else {
+      setStatusMsg(`⚠️ 防覆盖拦截：${data.message || data.error}`);
+    }
+  }
+
+  async function exportDawProjectFile() {
+    if (!token) return;
+    const res = await fetch("/api/handoff/dawproject", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setStatusMsg(`📦 已导出商业 DAW 交换包 ${data.dawProjectRelativePath}（最高徽章档位：${data.eligibleBadgeCeiling}）`);
+    }
+  }
+
+  async function collectArdourReadOnly() {
+    if (!token) return;
+    const res = await fetch("/api/daw/ardour/collect", {
+      method: "POST",
+      headers: { "X-OMP-Token": token },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.lock && data.report) {
+        setLock(data.lock);
+        setBomReport(data.report);
+      }
+      setStatusMsg(`🔍 Ardour 只读清单采集状态：${data.status}（新发现插件 ${data.discoveredPluginCount ?? 0} 个）`);
     }
   }
 
@@ -182,7 +276,7 @@ export function App() {
     if (res.ok) {
       const data = await res.json();
       setHandoff(data.handoff);
-      setStatusMsg("🌿 已开启新作曲修订分支，允许编辑和弦与音符");
+      setStatusMsg("🌿 已开启新作曲修订分支");
     }
   }
 
@@ -245,13 +339,31 @@ export function App() {
     if (res.ok) {
       const data = await res.json();
       setQcReport(data.qcReport);
-      setStatusMsg(data.qcReport.passed ? "✅ 母带与分轨质检全部通过！" : "⚠️ 质检发现阻断问题，请查看报告");
+      setStatusMsg(data.qcReport.passed ? "✅ 母带与分轨质检全部通过！" : "⚠️ 质检发现阻断问题");
+    }
+  }
+
+  async function runNullTestSelfCheck() {
+    if (!token) return;
+    const res = await fetch("/api/repro/null-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setNullTestReport(data);
+      setStatusMsg(
+        data.reproduciblePassed
+          ? `🥇 反相抵消验证通过（残差 RMS ${data.residualRmsDb} dBFS ≤ -60 dBFS）`
+          : `⚠️ 反相抵消残差超标（${data.residualRmsDb} dBFS）`,
+      );
     }
   }
 
   async function buildStaticShowcase() {
     if (!token) return;
-    setStatusMsg("⏳ 正在编译单曲静态开源展厅与自包含 ZIP 下载包...");
+    setStatusMsg("⏳ 正在编译多轨 Opus 同步混音开源展厅与自包含 ZIP 包...");
     const res = await fetch("/api/showcase/build", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OMP-Token": token },
@@ -260,31 +372,32 @@ export function App() {
     if (res.ok) {
       const data = await res.json();
       setShowcaseUrl(data.showcaseUrl);
-      setStatusMsg(`🎉 静态开源展厅编译成功！授予徽章：${data.opennessBadge}（ZIP 包 ${(data.zipSizeBytes / 1024).toFixed(1)} KB）`);
+      setStatusMsg(`🎉 多轨同步展厅编译成功！徽章：${data.opennessBadge}（含 ${data.opusStemCount ?? 0} 条 Opus 同步分轨）`);
     }
   }
+
+  const pitchRows = LAYER_PITCH_ROWS[activeLayerRole];
+  const currentLayer = project.layers.find((l) => l.role === activeLayerRole)!;
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div>
-          <h1 style={{ fontSize: 20 }}>🎼 开源音乐工作台 · Open Music Workbench</h1>
-          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
-            {statusMsg}
-          </div>
+          <h1 style={{ fontSize: 20 }}>🎼 开源音乐工作台 · Open Music Workbench (Phase 2)</h1>
+          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>{statusMsg}</div>
         </div>
         <nav className="tabs">
           <button className={`tab-btn ${tab === "compose" ? "active" : ""}`} onClick={() => setTab("compose")}>
-            1. 自由派乐理编曲台
+            1. 自由派 4 层编曲台
           </button>
           <button className={`tab-btn ${tab === "bom" ? "active" : ""}`} onClick={() => setTab("bom")}>
-            2. 素材锁与开源 BOM ({bomReport?.opennessBadge ?? "..."})
+            2. Ardour 路由与 BOM ({bomReport?.opennessBadge ?? "..."})
           </button>
           <button className={`tab-btn ${tab === "qc" ? "active" : ""}`} onClick={() => setTab("qc")}>
-            3. 母带与分轨质检 (Audio QC)
+            3. 质检与反相抵消验证
           </button>
           <button className={`tab-btn ${tab === "showcase" ? "active" : ""}`} onClick={() => setTab("showcase")}>
-            4. 静态开源展厅发布
+            4. 多轨 Opus 开源展厅
           </button>
         </nav>
       </header>
@@ -293,27 +406,51 @@ export function App() {
         <div className="panel">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div className="row">
-              <label style={{ fontSize: 13, color: "var(--muted)" }}>曲名</label>
               <input
                 className="input"
                 value={project.title}
                 disabled={handoff.compositionFrozen}
                 onChange={(e) => void saveProjectToDisk({ ...project, title: e.target.value })}
               />
-              <label style={{ fontSize: 13, color: "var(--muted)" }}>BPM</label>
               <input
                 className="input"
                 type="number"
-                style={{ width: 78 }}
+                style={{ width: 74 }}
                 value={project.bpm}
                 disabled={handoff.compositionFrozen}
                 onChange={(e) =>
                   void saveProjectToDisk({ ...project, bpm: Number(e.target.value) || 120 })
                 }
               />
-              <span className="pill" style={{ color: "var(--sky)" }}>
-                预览近似合成音色（100% MIT/CC0 零侵权）
-              </span>
+              <select
+                className="select"
+                value={selectedSectionId}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+              >
+                {project.sections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    段落：{s.name} ({s.keyTonic} {s.keyMode})
+                  </option>
+                ))}
+              </select>
+              <select
+                className="select"
+                value={selectedRecipeId}
+                onChange={(e) => setSelectedRecipeId(e.target.value)}
+              >
+                {GENRE_RECIPES.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    配方：{r.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn"
+                disabled={handoff.compositionFrozen}
+                onClick={handleApplyRecipe}
+              >
+                ✨ 拖入流派配方
+              </button>
             </div>
 
             <div className="row">
@@ -329,7 +466,7 @@ export function App() {
                     );
                   }}
                 >
-                  ▶ 试听编曲草稿
+                  ▶ 4 层试听
                 </button>
               ) : (
                 <button
@@ -340,38 +477,44 @@ export function App() {
                     setPlayTick(0);
                   }}
                 >
-                  ⏹ 停止试听
+                  ⏹ 停止
                 </button>
               )}
-
-              <button className="btn btn-primary" onClick={() => void triggerMidiHandoff()} disabled={!token}>
-                📤 单向导出 MIDI 交接 DAW (v{handoff.latestRevision + 1})
+              <button className="btn btn-primary" onClick={() => void generateArdourSeed()} disabled={!token}>
+                🎛️ 生成 Ardour 8 种子会话
+              </button>
+              <button className="btn" onClick={() => void exportDawProjectFile()} disabled={!token}>
+                📦 导出 .dawproject
+              </button>
+              <button className="btn" onClick={() => void triggerMidiHandoff()} disabled={!token}>
+                📤 增量 MIDI (v{handoff.latestRevision + 1})
               </button>
               {handoff.compositionFrozen && (
                 <button className="btn" onClick={() => void unfreezeNewBranch()}>
-                  🌿 解冻新建修订分支
+                  🌿 解冻新分支
                 </button>
               )}
             </div>
           </div>
 
-          {handoff.compositionFrozen && (
-            <div className="alert alert-ok">
-              🔒 当前处于「制作域交接冻结态」（已导出至 <code>handoff/v{handoff.latestRevision}/arrangement.mid</code>），防止覆盖外部 DAW 工作。如需修改词曲请点击「解冻新建修订分支」。
-            </div>
-          )}
-
           <div>
             <h3 style={{ fontSize: 14, marginBottom: 8 }}>
-              显式段落 × 和弦轨（副属和弦识别 {theory.summaryStats.secondaryDominantCount} 处 · 同主音借用 {theory.summaryStats.modalInterchangeCount} 处）
+              显式段落 × 和弦轨（悬停功能标签可弹出精炼乐理术语卡）
             </h3>
             <div className="chord-strip">
               {theory.chords.map((ch, idx) => {
                 const active = isPlaying && playTick >= ch.startTick && playTick < ch.startTick + ch.durationTicks;
                 return (
-                  <div key={ch.chordId} className={`chord-box ${active ? "playing" : ""}`}>
+                  <div
+                    key={ch.chordId}
+                    className={`chord-box ${active ? "playing" : ""}`}
+                    onMouseEnter={() => {
+                      const card = THEORY_GLOSSARY[ch.functionKind];
+                      if (card) setActiveGlossary(card);
+                    }}
+                  >
                     <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                      Bar {idx + 1} · {ch.sectionName} ({ch.keyLabel})
+                      Bar {idx + 1} · {ch.sectionName}
                     </div>
                     <input
                       className="input"
@@ -380,7 +523,7 @@ export function App() {
                       disabled={handoff.compositionFrozen}
                       onChange={(e) => updateChordSymbol(ch.chordId, e.target.value)}
                     />
-                    <div style={{ fontSize: 12, color: "var(--sky)", fontWeight: 600 }}>
+                    <div style={{ fontSize: 12, color: "var(--sky)", fontWeight: 600, textDecoration: "underline dotted", cursor: "help" }}>
                       {ch.romanNumeral} · {ch.functionKind}
                     </div>
                     <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.35 }}>
@@ -392,67 +535,103 @@ export function App() {
             </div>
           </div>
 
+          {activeGlossary && (
+            <div className="alert" style={{ background: "#111c33", borderColor: "#2b4270" }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <strong>📖 术语速查：{activeGlossary.title}</strong>
+                <a href={activeGlossary.soundQuestRefUrl} target="_blank" rel="noopener noreferrer" style={{ color: "var(--sky)", fontSize: 12 }}>
+                  查阅《自由派音乐理论》原站章节 ↗
+                </a>
+              </div>
+              <div style={{ fontSize: 12, marginTop: 4 }}>{activeGlossary.conciseSummary}</div>
+              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>💡 编曲实战：{activeGlossary.usageTip}</div>
+            </div>
+          )}
+
           <div>
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-              <h3 style={{ fontSize: 14 }}>
-                单条主旋律钢琴卷帘（点击格子增删音符 · 底层 Schema 已预留 4 层架构）
-              </h3>
-              <div className="row" style={{ fontSize: 12, color: "var(--muted)" }}>
-                <span style={{ color: "#10b981" }}>● 核音 ({theory.summaryStats.chordToneCount})</span>
-                <span style={{ color: "#38bdf8" }}>● 张力音 ({theory.summaryStats.tensionCount})</span>
-                <span style={{ color: "#f59e0b" }}>● 避免音 ({theory.summaryStats.avoidCount})</span>
-                <span style={{ color: "#a855f7" }}>● 离调音 ({theory.summaryStats.chromaticCount})</span>
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+              <div className="row">
+                {project.layers.map((layer) => {
+                  const icons: Record<LayerRole, string> = {
+                    drums: "🥁",
+                    bass: "🎸",
+                    harmony: "🎹",
+                    melody: "🎤",
+                  };
+                  const isSel = activeLayerRole === layer.role;
+                  return (
+                    <div key={layer.id} className="row" style={{ gap: 4 }}>
+                      <button
+                        className={`tab-btn ${isSel ? "active" : ""}`}
+                        onClick={() => setActiveLayerRole(layer.role)}
+                      >
+                        {icons[layer.role]} {layer.name} ({layer.notes.length})
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ padding: "6px 9px", fontSize: 11, opacity: layer.muted ? 0.55 : 1 }}
+                        onClick={() => toggleLayerMute(layer.role)}
+                      >
+                        {layer.muted ? "🔇 已静音" : "🔊"}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
             <div className="roll-grid-wrap">
-              {PITCH_ROWS.map((midi) => {
-                const melodyNotes = project.layers.find((l) => l.role === "melody")?.notes ?? [];
-                return (
-                  <div key={midi} className="roll-row">
-                    <div className="pitch-label">{midiLabel(midi)}</div>
-                    {Array.from({ length: 16 }).map((_, stepIdx) => {
-                      const stepTick = stepIdx * project.ppq * 2;
-                      const hit = melodyNotes.find(
-                        (n) => n.midi === midi && Math.abs(n.startTick - stepTick) < 120,
-                      );
-                      const an = hit ? noteAnalysisMap.get(hit.id) : undefined;
-                      return (
-                        <div
-                          key={stepIdx}
-                          className="grid-cell"
-                          style={
-                            an
-                              ? {
-                                  background: ROLE_COLORS[an.chordRole] ?? "#38bdf8",
-                                  color: "#041019",
-                                  borderRadius: 4,
-                                  margin: "2px 1px",
-                                }
-                              : undefined
-                          }
-                          onClick={() => toggleMelodyStep(midi, stepIdx)}
-                          onMouseEnter={() => an && setHoveredNote(an)}
-                        >
-                          {an ? `${an.keyScaleDegree}|${an.chordIntervalDegree}` : ""}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
+              {pitchRows.map((midi) => (
+                <div key={midi} className="roll-row">
+                  <div className="pitch-label">{rowLabel(midi, activeLayerRole)}</div>
+                  {Array.from({ length: 16 }).map((_, stepIdx) => {
+                    const stepTick = stepIdx * project.ppq * 2;
+                    const hit = currentLayer.notes.find(
+                      (n) => n.midi === midi && Math.abs(n.startTick - stepTick) < 250,
+                    );
+                    const an = hit ? activeLayerAnalysisMap.get(hit.id) : undefined;
+                    const bg =
+                      activeLayerRole === "drums"
+                        ? "#f59e0b"
+                        : an
+                          ? (ROLE_COLORS[an.chordRole] ?? "#38bdf8")
+                          : "#38bdf8";
+                    return (
+                      <div
+                        key={stepIdx}
+                        className="grid-cell"
+                        style={
+                          hit
+                            ? {
+                                background: bg,
+                                color: "#041019",
+                                borderRadius: 4,
+                                margin: "2px 1px",
+                              }
+                            : undefined
+                        }
+                        onClick={() => toggleLayerStep(midi, stepIdx)}
+                        onMouseEnter={() => an && setHoveredNote(an)}
+                      >
+                        {hit ? (an ? `${an.keyScaleDegree}|${an.chordIntervalDegree}` : "●") : ""}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
 
             <div className="alert" style={{ marginTop: 10, background: "#0d1526" }}>
-              {hoveredNote ? (
+              {activeLayerRole === "drums" ? (
+                "🥁 打击乐层默认排除在音高乐理分析之外；生成 Ardour 会话时自动映射至 Salamander / DrumGizmo 开源鼓组键位。"
+              ) : hoveredNote ? (
                 <>
                   <strong>🎵 {hoveredNote.pitchName}</strong>（当拍和弦 <code>{hoveredNote.activeChordSymbol ?? "-"}</code>）｜
-                  相对主音音级：<code>{hoveredNote.keyScaleDegree}</code> · 相对和弦度数：<code>{hoveredNote.chordIntervalDegree}</code> ·
-                  解决倾向：<strong>{hoveredNote.gravitation}</strong> — {hoveredNote.explanation}
-                  {hoveredNote.resolutionHint ? ` 【${hoveredNote.resolutionHint}】` : ""}
+                  调主音级：<code>{hoveredNote.keyScaleDegree}</code> · 弦上度数：<code>{hoveredNote.chordIntervalDegree}</code> ·
+                  倾向：<strong>{hoveredNote.gravitation}</strong> — {hoveredNote.explanation}
                 </>
               ) : (
-                "💡 鼠标悬停卷帘中的彩色音符格，即可查看「相对主音音级 × 相对和弦度数 × 三档定性倾向」双轴分析。"
+                "💡 切换上方 4 层轨道可分别编写「鼓 / 贝斯 / 上部和声 / 主旋律」；悬停音符查看双轴乐理分析。"
               )}
             </div>
           </div>
@@ -463,51 +642,20 @@ export function App() {
         <div className="panel">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div>
-              <h2 style={{ fontSize: 17 }}>🛡️ 声明式素材事实锁 (assets.lock.json) 与污点传播门禁</h2>
+              <h2 style={{ fontSize: 17 }}>🛡️ Ardour 会话只读采集器与开源 BOM 污点传播</h2>
               <p style={{ fontSize: 12, color: "var(--muted)" }}>
-                遵循 Default-Deny 默认拒绝原则；按母带、每条分轨与曲谱分别推导合法 SPDX 协议下界。
+                自动从 <code>daw/ardour-session/</code> 只读提取信号链插件（LV2 URI / VST3）与音频源，驱动 🥇 100% Reproducible 认证。
               </p>
             </div>
             <div className="row">
+              <button className="btn btn-primary" disabled={!token} onClick={() => void collectArdourReadOnly()}>
+                🔄 只读扫描 Ardour 会话更新 BOM
+              </button>
               <span className="pill" style={{ fontSize: 13, padding: "6px 12px", color: bomReport.canPublishOpenStems ? "var(--emerald)" : "var(--rose)" }}>
-                当前评定徽章：{bomReport.opennessBadge}
+                徽章：{bomReport.opennessBadge}
                 {bomReport.requiresShareAlikeTag ? " · [ShareAlike]" : ""}
               </span>
             </div>
-          </div>
-
-          <div className="row">
-            <label style={{ fontSize: 13 }}>母带发布协议：</label>
-            <select
-              className="select"
-              value={lock.chosenProjectLicenses.master}
-              onChange={(e) =>
-                void saveLockToDisk({
-                  ...lock,
-                  chosenProjectLicenses: { ...lock.chosenProjectLicenses, master: e.target.value },
-                })
-              }
-            >
-              <option value="CC0-1.0">CC0-1.0</option>
-              <option value="CC-BY-4.0">CC-BY-4.0</option>
-              <option value="CC-BY-SA-4.0">CC-BY-SA-4.0</option>
-            </select>
-
-            <label style={{ fontSize: 13 }}>词曲/MIDI 工程协议：</label>
-            <select
-              className="select"
-              value={lock.chosenProjectLicenses.composition}
-              onChange={(e) =>
-                void saveLockToDisk({
-                  ...lock,
-                  chosenProjectLicenses: { ...lock.chosenProjectLicenses, composition: e.target.value },
-                })
-              }
-            >
-              <option value="CC0-1.0">CC0-1.0</option>
-              <option value="CC-BY-4.0">CC-BY-4.0</option>
-              <option value="CC-BY-SA-4.0">CC-BY-SA-4.0</option>
-            </select>
           </div>
 
           {bomReport.findings.map((f, i) => (
@@ -518,18 +666,13 @@ export function App() {
 
           <table className="table">
             <thead>
-              <tr>
-                <th>交付物</th>
-                <th>合法可选协议集合</th>
-                <th>当前选定协议</th>
-                <th>状态</th>
-              </tr>
+              <tr><th>交付物</th><th>合法可选协议集合</th><th>当前选定协议</th><th>状态</th></tr>
             </thead>
             <tbody>
               {bomReport.deliverables.map((d) => (
                 <tr key={d.deliverableId}>
                   <td>{d.label}</td>
-                  <td><code>{d.allowedLicenses.join(", ") || "存在受限阻断"}</code></td>
+                  <td><code>{d.allowedLicenses.join(", ") || "受限阻断"}</code></td>
                   <td><code>{d.chosenLicense ?? "-"}</code></td>
                   <td style={{ color: d.isCompliant ? "var(--emerald)" : "var(--rose)", fontWeight: 600 }}>
                     {d.isCompliant ? "✅ 合规" : "❌ 阻断"}
@@ -540,11 +683,10 @@ export function App() {
           </table>
 
           <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
-            <h3 style={{ fontSize: 14, marginBottom: 8 }}>➕ 登记外部采样 / 测试商业采样拦截（自动关联至 01-drums.wav）</h3>
+            <h3 style={{ fontSize: 14, marginBottom: 8 }}>➕ 手动补充采样声明</h3>
             <div className="row">
-              <input className="input" placeholder="采样标题 (如 Freesound Shaker)" value={newSampleTitle} onChange={(e) => setNewSampleTitle(e.target.value)} />
+              <input className="input" placeholder="采样标题" value={newSampleTitle} onChange={(e) => setNewSampleTitle(e.target.value)} />
               <input className="input" placeholder="原作者" value={newSampleAuthor} onChange={(e) => setNewSampleAuthor(e.target.value)} />
-              <input className="input" placeholder="来源链接 URL" value={newSampleUrl} onChange={(e) => setNewSampleUrl(e.target.value)} />
               <select
                 className="select"
                 value={newSampleCategory}
@@ -559,8 +701,8 @@ export function App() {
               >
                 <option value="Public-Open">Public-Open (CC0-1.0)</option>
                 <option value="Permissive-Attr">Permissive-Attr (CC-BY-4.0)</option>
-                <option value="Copyleft-SA">Copyleft-SA (CC-BY-SA-4.0 · 传染测试)</option>
-                <option value="Commercial-Mix-Only">Commercial-Mix-Only (Splice 商业采样 · 阻断测试)</option>
+                <option value="Copyleft-SA">Copyleft-SA (CC-BY-SA-4.0)</option>
+                <option value="Commercial-Mix-Only">Commercial-Mix-Only (拦截测试)</option>
               </select>
               <button className="btn btn-primary" onClick={addDeclarativeAsset}>登记至锁文件</button>
             </div>
@@ -568,7 +710,7 @@ export function App() {
 
           <details>
             <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--sky)" }}>
-              📚 查看内置经核验的开源音源与插件注册表 ({registryEntries.length} 条) & 自动生成的 CREDITS.md
+              📚 查看核验注册表 ({registryEntries.length} 条) 与 TASL CREDITS.md
             </summary>
             <pre style={{ marginTop: 10, padding: 12, background: "#060911", borderRadius: 8, fontSize: 12, overflowX: "auto" }}>
               {creditsMd}
@@ -581,63 +723,51 @@ export function App() {
         <div className="panel">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div>
-              <h2 style={{ fontSize: 17 }}>🎚️ 母带与分轨自动化质检仪 (Audio QC)</h2>
+              <h2 style={{ fontSize: 17 }}>🎚️ 母带质检与无头重渲染反相抵消验证 (Null Test)</h2>
               <p style={{ fontSize: 12, color: "var(--muted)" }}>
-                本机 FFmpeg 状态：{ffmpegAvailable ? `✅ ${ffmpegVersion}` : `⚠️ ${ffmpegVersion}`}
+                本机 FFmpeg：{ffmpegAvailable ? `✅ ${ffmpegVersion}` : `⚠️ ${ffmpegVersion}`}
               </p>
             </div>
             <div className="row">
-              <button
-                className="btn"
-                disabled={!token}
-                onClick={async () => {
-                  await fetch("/api/demo/synthesize-release", {
-                    method: "POST",
-                    headers: { "X-OMP-Token": token },
-                  });
-                  setStatusMsg("🎹 已根据当前编曲重新合成零偏移演示母带与 4 条分轨至 release/v1.0/");
-                }}
-              >
-                🎹 重新合成当前编曲演示母带/分轨
-              </button>
               <button className="btn btn-primary" disabled={!token} onClick={() => void runAudioQc()}>
-                🔍 运行互相关对齐与双真峰值质检
+                🔍 运行响度与分轨互相关质检
+              </button>
+              <button className="btn btn-emerald" disabled={!token} onClick={() => void runNullTestSelfCheck()}>
+                🧪 运行分轨求和 vs 母带反相抵消验证 (Null Test)
               </button>
             </div>
           </div>
 
           {qcReport && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
               <div className="chord-box">
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>质检结论</span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>QC 结论</span>
                 <strong style={{ fontSize: 18, color: qcReport.passed ? "var(--emerald)" : "var(--rose)" }}>
                   {qcReport.passed ? "✅ PASSED" : "❌ BLOCKED"}
                 </strong>
-                <span style={{ fontSize: 12 }}>分轨数量：{qcReport.stemsCheck.stemCount} 条</span>
+                <span style={{ fontSize: 12 }}>互相关偏移：{qcReport.stemsCheck.alignmentOffsetSamples} smp</span>
               </div>
               <div className="chord-box">
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>综合响度 / 动态跨度</span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>Integrated LUFS / LRA</span>
                 <strong style={{ fontSize: 18 }}>
-                  {qcReport.masterInfo.integratedLufs != null ? `${qcReport.masterInfo.integratedLufs} LUFS` : "N/A"}
+                  {qcReport.masterInfo.integratedLufs ?? "-"} LUFS
                 </strong>
                 <span style={{ fontSize: 12 }}>LRA：{qcReport.masterInfo.lraLu ?? "-"} LU</span>
               </div>
               <div className="chord-box">
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>无损母带 vs Opus 预览真峰值</span>
-                <strong style={{ fontSize: 18 }}>
-                  {qcReport.masterInfo.truePeakDbtp ?? qcReport.masterInfo.peakDbfs} dBTP
-                </strong>
-                <span style={{ fontSize: 12 }}>
-                  Opus 二次实测：{qcReport.opusPreview.truePeakDbtp != null ? `${qcReport.opusPreview.truePeakDbtp} dBTP` : "未转码"}
-                </span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>双重真峰值 (母带 / Opus)</span>
+                <strong style={{ fontSize: 18 }}>{qcReport.masterInfo.truePeakDbtp ?? "-"} dBTP</strong>
+                <span style={{ fontSize: 12 }}>Opus：{qcReport.opusPreview.truePeakDbtp ?? "-"} dBTP</span>
               </div>
-              <div className="chord-box">
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>分轨求和 × 母带互相关偏移</span>
-                <strong style={{ fontSize: 18, color: qcReport.stemsCheck.alignmentOffsetSamples === 0 ? "var(--emerald)" : "var(--rose)" }}>
-                  {qcReport.stemsCheck.alignmentOffsetSamples} samples
-                </strong>
-                <span style={{ fontSize: 12 }}>相关系数：{qcReport.stemsCheck.correlationScore}</span>
-              </div>
+            </div>
+          )}
+
+          {nullTestReport && (
+            <div className="alert alert-ok">
+              🧪 <strong>Null Test 反相抵消结果</strong>：残差 RMS = <code>{nullTestReport.residualRmsDb} dBFS</code> ·
+              残差峰值 = <code>{nullTestReport.residualPeakDb} dBFS</code> ·
+              阈值 <code>{nullTestReport.thresholdDb} dBFS</code> →
+              <strong>{nullTestReport.reproduciblePassed ? " 🥇 通过可复现容差校验" : " ⚠️ 超出容差阈值"}</strong>
             </div>
           )}
         </div>
@@ -645,24 +775,24 @@ export function App() {
 
       {tab === "showcase" && (
         <div className="panel">
-          <h2 style={{ fontSize: 17 }}>🌐 零运维静态开源展厅编译器 (Pages + S3/R2 架构)</h2>
+          <h2 style={{ fontSize: 17 }}>🌐 多轨 Opus 同步混音开源展厅与专辑索引编译</h2>
           <p style={{ fontSize: 13, color: "var(--muted)" }}>
-            将当前通过质检与 BOM 门禁的单曲编译为纯静态网页（含 Opus 预览音频流、自由派乐理解剖交互时间轴、TASL 一键复制与内嵌 LICENSE/CREDITS 的下载包）。
+            自动将所有公开分轨转码为 <code>160k Opus</code>（禁用 MP3 防编码延迟错位），编译支持按层实时 Solo / Mute 的静态混音试听台及多曲目专辑索引页。
           </p>
           <div className="row">
             <input
               className="input"
               style={{ minWidth: 340 }}
-              placeholder="可选：S3 / Cloudflare R2 / 国内 COS 音频包公共前缀 URL（留空则使用本地相对路径）"
+              placeholder="可选：S3 / Cloudflare R2 公共前缀 URL"
               value={storageBaseUrl}
               onChange={(e) => setStorageBaseUrl(e.target.value)}
             />
             <button className="btn btn-emerald" disabled={!token} onClick={() => void buildStaticShowcase()}>
-              🚀 一键编译单曲静态展厅
+              🚀 编译多轨同步展厅 + 专辑索引
             </button>
             {showcaseUrl && (
               <a className="btn btn-primary" href={showcaseUrl} target="_blank" rel="noopener noreferrer">
-                ✨ 打开生成的静态开源展厅 ↗
+                ✨ 打开多轨同步开源展厅 ↗
               </a>
             )}
           </div>
