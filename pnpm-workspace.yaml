@@ -3,3 +3,7 @@ packages:
   - "apps/*"
 onlyBuiltDependencies:
   - esbuild
+# esbuild 的 postinstall 只负责下载二进制；pnpm 已用 optional dependency 提供
+# @esbuild/win32-x64，不跑脚本也能用。关掉「忽略构建脚本即报错」的严格模式，
+# 保证干净机器上 pnpm install 不会因为 ERR_PNPM_IGNORED_BUILDS 直接失败。
+strictDepBuilds: false
