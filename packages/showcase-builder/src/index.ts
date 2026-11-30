@@ -26,6 +26,14 @@ export interface ShowcaseStemTrackInput {
   audioFile: string;
   waveformPeaks: number[];
   truePeakDbtp?: number | null;
+  /** Exact Ogg OpusHead pre-skip samples at 48 kHz per RFC 7845 §5.1 */
+  preSkipSamples?: number | null;
+}
+
+export interface ShowcaseBusGroup {
+  role: string;
+  label: string;
+  stemIds: string[];
 }
 
 export interface ReproducibleSourceFileEntry {
@@ -387,10 +395,41 @@ export async function compileSingleTrackShowcase(
   const zipDownloadHref = `${basePrefix}downloads/${input.project.id}-open-pack.zip`;
   const reproZipDownloadHref = `${basePrefix}downloads/${input.project.id}-reproducible-source.zip`;
 
-  const resolvedStemTracks = (input.stemPreviewTracks ?? []).map((st) => ({
-    ...st,
-    resolvedUrl: `${basePrefix}${st.audioFile}`,
-  }));
+  const ROLE_BUS_LABELS: Record<string, string> = {
+    drums: "🥁 鼓组总线 (Drums)",
+    bass: "🎸 贝斯总线 (Bass)",
+    harmony: "🎹 和声总线 (Harmony)",
+    melody: "🎵 旋律总线 (Melody)",
+    vocal: "🎤 人声总线 (Vocal)",
+    fx: "✨ 氛围音效 (FX)",
+    bus: "🎚️ 编组总线 (Bus)",
+  };
+
+  const resolvedStemTracks = (input.stemPreviewTracks ?? []).map((st) => {
+    const preSkipSamples = st.preSkipSamples ?? 0;
+    return {
+      ...st,
+      preSkipSamples,
+      preSkipSeconds: Number((preSkipSamples / 48000).toFixed(6)),
+      resolvedUrl: `${basePrefix}${st.audioFile}`,
+    };
+  });
+
+  const busGroupMap = new Map<string, ShowcaseBusGroup>();
+  for (const st of resolvedStemTracks) {
+    const role = st.layerRole || "bus";
+    let grp = busGroupMap.get(role);
+    if (!grp) {
+      grp = {
+        role,
+        label: ROLE_BUS_LABELS[role] ?? `🎚️ ${role} 总线`,
+        stemIds: [],
+      };
+      busGroupMap.set(role, grp);
+    }
+    grp.stemIds.push(st.id);
+  }
+  const busGroups = [...busGroupMap.values()];
 
   const totalTicks = input.project.sections.reduce((acc, s) => {
     const beats = s.timeSignature[0] * (4 / s.timeSignature[1]);
@@ -408,6 +447,7 @@ export async function compileSingleTrackShowcase(
     totalTicks,
     totalSeconds,
     waveformPeaks: input.waveformPeaks ?? [],
+    busGroups,
     stemTracks: resolvedStemTracks,
     taslCopySnippet,
   };
@@ -475,9 +515,14 @@ export async function compileSingleTrackShowcase(
     }
     .btn:hover { border-color: var(--sky); }
     .btn-download { background: linear-gradient(135deg, #0284c7, #2563eb); border: none; }
-    .stem-mixer { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .bus-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .bus-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 8px; background: #0f172a; border: 1px solid var(--border); font-size: 12px;
+    }
+    .stem-mixer { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
     .stem-row {
-      display: grid; grid-template-columns: 180px 110px 1fr; gap: 12px; align-items: center;
+      display: grid; grid-template-columns: 220px 110px 1fr; gap: 12px; align-items: center;
       padding: 8px 12px; border-radius: 10px; background: var(--card-alt); border: 1px solid var(--border);
     }
     .sm-btn {
@@ -561,6 +606,8 @@ export async function compileSingleTrackShowcase(
         <div style="font-size:12px;color:var(--muted);margin-bottom:4px">混音母带参考流：</div>
         <audio id="masterAudio" controls preload="metadata" src="${escapeHtml(audioSrc)}" style="width:100%;height:38px"></audio>
       </div>
+      <div id="syncEngineNotice" style="font-size:11px;color:var(--muted);margin-top:8px"></div>
+      <div class="bus-bar" id="busGroupBar"></div>
       <div class="stem-mixer" id="stemMixer"></div>
       <div class="section-strip" id="sectionStrip"></div>
     </section>
@@ -617,18 +664,54 @@ export async function compileSingleTrackShowcase(
       setTimeout(() => { copyBtn.textContent = '📋 复制 TASL 署名'; }, 2000);
     });
 
-    // Multitrack Synchronized Opus Stem Mixer
+    // Multitrack Synchronized Opus Stem Mixer (WebAudio Hardware Clock + RFC 7845 pre-skip compensation + Bus Grouping + HTMLAudio Safari/file:// fallback)
+    const busGroupBar = document.getElementById('busGroupBar');
     const stemMixer = document.getElementById('stemMixer');
+    const syncNotice = document.getElementById('syncEngineNotice');
+    const testAudio = document.createElement('audio');
+    const opusNativeOk = Boolean(testAudio.canPlayType && testAudio.canPlayType('audio/ogg; codecs="opus"'));
+
+    const busStates = (data.busGroups || []).map(grp => {
+      const chip = document.createElement('div');
+      chip.className = 'bus-chip';
+      const lbl = document.createElement('span');
+      lbl.textContent = grp.label + ' (' + grp.stemIds.length + ')';
+      const sBtn = document.createElement('button');
+      sBtn.className = 'sm-btn';
+      sBtn.textContent = 'S';
+      const mBtn = document.createElement('button');
+      mBtn.className = 'sm-btn';
+      mBtn.textContent = 'M';
+      chip.appendChild(lbl);
+      chip.appendChild(sBtn);
+      chip.appendChild(mBtn);
+      if (busGroupBar) busGroupBar.appendChild(chip);
+      const bState = { role: grp.role, solo: false, muted: false, sBtn, mBtn };
+      sBtn.addEventListener('click', () => {
+        bState.solo = !bState.solo;
+        sBtn.classList.toggle('solo-on', bState.solo);
+        applyStemGains();
+      });
+      mBtn.addEventListener('click', () => {
+        bState.muted = !bState.muted;
+        mBtn.classList.toggle('mute-on', bState.muted);
+        applyStemGains();
+      });
+      return bState;
+    });
+    const busByRole = new Map(busStates.map(b => [b.role, b]));
+
     const stemStates = (data.stemTracks || []).map(st => {
       const elAudio = new Audio(st.resolvedUrl);
-      elAudio.preload = 'auto';
+      elAudio.preload = 'metadata';
       const row = document.createElement('div');
       row.className = 'stem-row';
 
       const titleDiv = document.createElement('div');
       titleDiv.style.fontSize = '13px';
       titleDiv.style.fontWeight = '600';
-      titleDiv.textContent = st.label + ' [' + st.layerRole + ']';
+      const preSkipBadge = st.preSkipSamples > 0 ? ' · pre-skip ' + st.preSkipSamples + ' smp' : '';
+      titleDiv.innerHTML = st.label + ' <span style="color:#94a3b8;font-weight:400;font-size:11px">[' + st.layerRole + preSkipBadge + ']</span>';
 
       const btnWrap = document.createElement('div');
       btnWrap.style.display = 'flex';
@@ -661,7 +744,17 @@ export async function compileSingleTrackShowcase(
       row.appendChild(waveCanvas);
       stemMixer.appendChild(row);
 
-      const state = { st, elAudio, solo: false, muted: false, soloBtn, muteBtn };
+      const state = {
+        st,
+        elAudio,
+        decodedBuffer: null,
+        gainNode: null,
+        sourceNode: null,
+        solo: false,
+        muted: false,
+        soloBtn,
+        muteBtn,
+      };
       soloBtn.addEventListener('click', () => {
         state.solo = !state.solo;
         soloBtn.classList.toggle('solo-on', state.solo);
@@ -675,40 +768,161 @@ export async function compileSingleTrackShowcase(
       return state;
     });
 
+    let webAudioCtx = null;
+    let webAudioReady = false;
+    let webAudioFailed = false;
+    let stemsPlaying = false;
+    let playOffsetSec = 0;
+    let playStartCtxTime = 0;
+
+    if (syncNotice && stemStates.length > 0) {
+      syncNotice.textContent = '⏱️ 同步引擎：WebAudio 硬件时钟零偏移锁相 + Ogg Opus pre-skip 自动补偿' +
+        (opusNativeOk ? '' : '（当前浏览器将使用兼容解码回退）');
+    }
+
+    function isStemAudible(s) {
+      const bus = busByRole.get(s.st.layerRole);
+      if (s.muted || (bus && bus.muted)) return false;
+      const anySolo = busStates.some(b => b.solo) || stemStates.some(x => x.solo);
+      if (!anySolo) return true;
+      return Boolean(s.solo || (bus && bus.solo));
+    }
+
     function applyStemGains() {
-      const anySolo = stemStates.some(s => s.solo);
       stemStates.forEach(s => {
-        const audible = anySolo ? (s.solo && !s.muted) : !s.muted;
+        const audible = isStemAudible(s);
         s.elAudio.muted = !audible;
+        if (s.gainNode && webAudioCtx) {
+          s.gainNode.gain.setTargetAtTime(audible ? 1 : 0, webAudioCtx.currentTime, 0.008);
+        }
       });
     }
 
-    let stemsPlaying = false;
+    async function ensureWebAudioDecoded() {
+      if (webAudioReady) return true;
+      if (webAudioFailed) return false;
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx || window.location.protocol === 'file:') {
+        webAudioFailed = true;
+        return false;
+      }
+      try {
+        webAudioCtx = webAudioCtx || new Ctx();
+        if (webAudioCtx.state === 'suspended') await webAudioCtx.resume();
+        await Promise.all(stemStates.map(async s => {
+          const resp = await fetch(s.st.resolvedUrl);
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const arr = await resp.arrayBuffer();
+          s.decodedBuffer = await webAudioCtx.decodeAudioData(arr);
+          s.gainNode = webAudioCtx.createGain();
+          s.gainNode.gain.value = isStemAudible(s) ? 1 : 0;
+          s.gainNode.connect(webAudioCtx.destination);
+        }));
+        webAudioReady = true;
+        return true;
+      } catch {
+        webAudioFailed = true;
+        return false;
+      }
+    }
+
+    function stopWebAudioSources() {
+      stemStates.forEach(s => {
+        if (s.sourceNode) {
+          try { s.sourceNode.onended = null; s.sourceNode.stop(); s.sourceNode.disconnect(); } catch {}
+          s.sourceNode = null;
+        }
+      });
+    }
+
+    function startWebAudioAt(offsetSec) {
+      stopWebAudioSources();
+      const clampedOffset = Math.max(0, Math.min(offsetSec, Math.max(0, data.totalSeconds - 0.01)));
+      const when = webAudioCtx.currentTime + 0.03;
+      playOffsetSec = clampedOffset;
+      playStartCtxTime = when;
+
+      stemStates.forEach((s, idx) => {
+        const src = webAudioCtx.createBufferSource();
+        src.buffer = s.decodedBuffer;
+        src.connect(s.gainNode);
+        // Compensate OpusHead pre-skip only if decoder did not already trim container pre-skip
+        const unTrimmedPreSkip =
+          s.st.preSkipSeconds > 0 && (s.decodedBuffer.duration - data.totalSeconds) >= s.st.preSkipSeconds * 0.8
+            ? s.st.preSkipSeconds
+            : 0;
+        const bufOffset = Math.min(s.decodedBuffer.duration - 0.005, clampedOffset + unTrimmedPreSkip);
+        src.start(when, Math.max(0, bufOffset));
+        if (idx === 0) {
+          src.onended = () => {
+            if (stemsPlaying) {
+              stemsPlaying = false;
+              playOffsetSec = 0;
+              if (stemToggle) stemToggle.textContent = '▶ 同步播放全部分轨 (' + stemStates.length + ' 轨 Opus)';
+            }
+          };
+        }
+        s.sourceNode = src;
+      });
+      applyStemGains();
+    }
+
+    async function pauseAllStems() {
+      if (!stemsPlaying) return;
+      if (webAudioReady && webAudioCtx) {
+        playOffsetSec = Math.max(0, playOffsetSec + (webAudioCtx.currentTime - playStartCtxTime));
+        stopWebAudioSources();
+      } else {
+        playOffsetSec = stemStates[0] ? (stemStates[0].elAudio.currentTime || 0) : 0;
+        stemStates.forEach(s => s.elAudio.pause());
+      }
+      stemsPlaying = false;
+      if (stemToggle) {
+        stemToggle.textContent = '▶ 同步播放全部分轨 (' + stemStates.length + ' 轨 Opus)';
+      }
+    }
+
+    async function playStemsFrom(targetSec) {
+      masterAudio.pause();
+      const okWebAudio = await ensureWebAudioDecoded();
+      if (okWebAudio) {
+        if (webAudioCtx.state === 'suspended') await webAudioCtx.resume();
+        startWebAudioAt(targetSec);
+      } else {
+        stemStates.forEach(s => { s.elAudio.currentTime = targetSec; });
+        applyStemGains();
+        await Promise.all(stemStates.map(s => s.elAudio.play().catch(() => {})));
+      }
+      stemsPlaying = true;
+      if (stemToggle) stemToggle.textContent = '⏸ 暂停分轨同步混音';
+      requestAnimationFrame(syncTick);
+    }
+
     const stemToggle = document.getElementById('stemPlayToggle');
     const stemReset = document.getElementById('stemResetBtn');
     if (stemToggle && stemStates.length > 0) {
       stemToggle.addEventListener('click', async () => {
         if (!stemsPlaying) {
-          masterAudio.pause();
-          const targetTime = stemStates[0].elAudio.currentTime || 0;
-          stemStates.forEach(s => { s.elAudio.currentTime = targetTime; });
-          await Promise.all(stemStates.map(s => s.elAudio.play().catch(() => {})));
-          stemsPlaying = true;
-          stemToggle.textContent = '⏸ 暂停分轨同步混音';
-          requestAnimationFrame(syncTick);
+          await playStemsFrom(playOffsetSec);
         } else {
-          stemStates.forEach(s => s.elAudio.pause());
-          stemsPlaying = false;
-          stemToggle.textContent = '▶ 同步播放全部分轨 (' + stemStates.length + ' 轨 Opus)';
+          await pauseAllStems();
         }
       });
       stemStates[0].elAudio.addEventListener('ended', () => {
-        stemsPlaying = false;
-        stemToggle.textContent = '▶ 同步播放全部分轨 (' + stemStates.length + ' 轨 Opus)';
+        if (!webAudioReady) {
+          stemsPlaying = false;
+          playOffsetSec = 0;
+          stemToggle.textContent = '▶ 同步播放全部分轨 (' + stemStates.length + ' 轨 Opus)';
+        }
       });
     }
     if (stemReset) {
       stemReset.addEventListener('click', () => {
+        busStates.forEach(b => {
+          b.solo = false; b.muted = false;
+          b.sBtn.classList.remove('solo-on');
+          b.mBtn.classList.remove('mute-on');
+        });
         stemStates.forEach(s => {
           s.solo = false; s.muted = false;
           s.soloBtn.classList.remove('solo-on');
@@ -737,7 +951,7 @@ export async function compileSingleTrackShowcase(
       el.addEventListener('click', () => {
         const secTime = (ch.startTick / data.project.ppq) * (60 / data.project.bpm);
         if (stemsPlaying && stemStates.length > 0) {
-          stemStates.forEach(s => { s.elAudio.currentTime = secTime; });
+          void playStemsFrom(secTime);
         } else {
           masterAudio.currentTime = secTime;
           masterAudio.play().catch(() => {});
@@ -807,7 +1021,18 @@ export async function compileSingleTrackShowcase(
     });
 
     function getActiveTimeSec() {
-      if (stemsPlaying && stemStates.length > 0) return stemStates[0].elAudio.currentTime;
+      if (stemsPlaying && stemStates.length > 0) {
+        if (webAudioReady && webAudioCtx) {
+          return Math.max(0, playOffsetSec + (webAudioCtx.currentTime - playStartCtxTime));
+        }
+        const lead = stemStates[0].elAudio.currentTime;
+        for (let i = 1; i < stemStates.length; i++) {
+          if (Math.abs(stemStates[i].elAudio.currentTime - lead) > 0.025) {
+            stemStates[i].elAudio.currentTime = lead;
+          }
+        }
+        return lead;
+      }
       return masterAudio.currentTime;
     }
 
@@ -822,8 +1047,7 @@ export async function compileSingleTrackShowcase(
     }
     masterAudio.addEventListener('play', () => {
       if (stemsPlaying) {
-        stemStates.forEach(s => s.elAudio.pause());
-        stemsPlaying = false;
+        void pauseAllStems();
       }
       requestAnimationFrame(syncTick);
     });

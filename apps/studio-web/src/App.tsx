@@ -74,7 +74,9 @@ export function App() {
   const [registryEntries, setRegistryEntries] = useState<Array<Record<string, unknown>>>([]);
   const [qcReport, setQcReport] = useState<Record<string, any> | null>(null);
   const [nullTestReport, setNullTestReport] = useState<Record<string, any> | null>(null);
+  const [ardourWatcher, setArdourWatcher] = useState<Record<string, any> | null>(null);
   const [showcaseUrl, setShowcaseUrl] = useState<string | null>(null);
+  const [albumUrl, setAlbumUrl] = useState<string | null>(null);
   const [storageBaseUrl, setStorageBaseUrl] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("正在连接本地 127.0.0.1 安全守护服务...");
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -122,6 +124,7 @@ export function App() {
           setLock(bd.lock);
           setBomReport(bd.report);
           setCreditsMd(bd.creditsMarkdown);
+          if (bd.ardourWatcher) setArdourWatcher(bd.ardourWatcher);
         }
         if (regRes.ok) {
           const rd = await regRes.json();
@@ -263,7 +266,21 @@ export function App() {
         setLock(data.lock);
         setBomReport(data.report);
       }
-      setStatusMsg(`🔍 Ardour 只读清单采集状态：${data.status}（新发现插件 ${data.discoveredPluginCount ?? 0} 个）`);
+      if (data.watcher) setArdourWatcher(data.watcher);
+      setStatusMsg(`🔍 Ardour 只读清单采集状态：${data.status}（发现插件 ${data.discoveredPluginCount ?? 0} 个）`);
+    }
+  }
+
+  async function relativizeArdourPaths() {
+    if (!token) return;
+    const res = await fetch("/api/daw/ardour/relativize-paths", {
+      method: "POST",
+      headers: { "X-OMP-Token": token },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setStatusMsg(`🔧 已将 ${data.rewrittenCount ?? 0} 处硬编码绝对路径重写为会话相对路径`);
+      await collectArdourReadOnly();
     }
   }
 
@@ -372,6 +389,7 @@ export function App() {
     if (res.ok) {
       const data = await res.json();
       setShowcaseUrl(data.showcaseUrl);
+      setAlbumUrl(data.albumUrl ?? "/showcase/album.html");
       setStatusMsg(`🎉 多轨同步展厅编译成功！徽章：${data.opennessBadge}（含 ${data.opusStemCount ?? 0} 条 Opus 同步分轨）`);
     }
   }
@@ -648,6 +666,12 @@ export function App() {
               </p>
             </div>
             <div className="row">
+              {ardourWatcher && (
+                <span className="pill" style={{ fontSize: 12 }}>
+                  {ardourWatcher.active ? "🟢 防抖监听中" : "⚪ 监听未激活"} · 自动同步 {ardourWatcher.autoCollectCount ?? 0} 次
+                  {ardourWatcher.skippedLockedCount ? ` · 避开半写锁 ${ardourWatcher.skippedLockedCount} 次` : ""}
+                </span>
+              )}
               <button className="btn btn-primary" disabled={!token} onClick={() => void collectArdourReadOnly()}>
                 🔄 只读扫描 Ardour 会话更新 BOM
               </button>
@@ -657,6 +681,30 @@ export function App() {
               </span>
             </div>
           </div>
+
+          {(ardourWatcher?.lastParsedSummary?.hardcodedPathWarnings?.length ?? 0) > 0 && (
+            <div className="alert alert-blocker" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div>
+                <strong>⚠️ 检测到 Ardour 会话含硬编码绝对盘符路径</strong>：{ardourWatcher?.lastParsedSummary?.hardcodedPathWarnings?.join(" ")}
+              </div>
+              <button className="btn" onClick={() => void relativizeArdourPaths()}>
+                🔧 一键转为会话相对路径
+              </button>
+            </div>
+          )}
+
+          {(ardourWatcher?.lastParsedSummary?.routes?.length ?? 0) > 0 && (
+            <div className="alert" style={{ background: "#0d1526" }}>
+              <strong>🎛️ 已解析 Ardour 信号链路由 ({ardourWatcher?.lastParsedSummary?.routeCount ?? 0} 轨 · 多遍录音 Playlists 共 {ardourWatcher?.lastParsedSummary?.totalTakePlaylists ?? 0} 个)：</strong>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+                {(ardourWatcher?.lastParsedSummary?.routes ?? []).map((rt: any) => (
+                  <span key={rt.id} className="pill" style={{ fontSize: 11 }}>
+                    {rt.name} · 插件 [{rt.processorNames.join(", ") || "无"}]{rt.takePlaylistsCount > 0 ? ` · Takes×${rt.takePlaylistsCount}` : ""}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {bomReport.findings.map((f, i) => (
             <div key={i} className={`alert ${f.severity === "blocker" ? "alert-blocker" : ""}`}>
@@ -793,6 +841,11 @@ export function App() {
             {showcaseUrl && (
               <a className="btn btn-primary" href={showcaseUrl} target="_blank" rel="noopener noreferrer">
                 ✨ 打开多轨同步开源展厅 ↗
+              </a>
+            )}
+            {albumUrl && (
+              <a className="btn" href={albumUrl} target="_blank" rel="noopener noreferrer">
+                💿 打开多曲目专辑目录 ↗
               </a>
             )}
           </div>

@@ -15,6 +15,7 @@ import {
   exportToDawProject,
   generateArdourSeedSession,
   generateCreditsMarkdown,
+  parseOggOpusHeader,
   rewriteHardcodedPathsInArdourXml,
   type AssetsLock,
   type DrumMapTarget,
@@ -32,6 +33,7 @@ import {
 import {
   collectArdourSessionReadOnly,
   startDebouncedArdourWatcher,
+  summarizeParsedArdourSession,
 } from "./ardour-watcher.js";
 import {
   detectFfmpeg,
@@ -63,6 +65,7 @@ export interface WorkbenchServerOptions {
   songDir: string;
   albumRootDir?: string;
   sessionToken?: string;
+  ardourDebounceMs?: number;
 }
 
 async function atomicWriteFile(targetPath: string, data: string | Uint8Array): Promise<void> {
@@ -175,6 +178,34 @@ async function scanSongSamples(songDir: string): Promise<
     });
   }
   return results;
+}
+
+async function collectAllUnregisteredAudioSources(
+  songDir: string,
+  lock: AssetsLock,
+): Promise<{
+  scannedSamples: Array<{ relativePath: string; fileSha256: string; pcmSha256: string; sizeBytes: number }>;
+  unregistered: string[];
+}> {
+  const scannedSamples = await scanSongSamples(songDir);
+  const registeredPaths = new Set(lock.assets.map((a) => a.relativePath));
+  const unregSet = new Set(
+    scannedSamples.map((s) => s.relativePath).filter((p) => !registeredPaths.has(p)),
+  );
+
+  try {
+    const ardourRes = await collectArdourSessionReadOnly({ songDir, currentLock: lock });
+    for (const src of ardourRes.unregisteredArdourAudioSources ?? []) {
+      unregSet.add(src);
+    }
+  } catch {
+    // Ignore corrupted/unsupported Ardour XML during general BOM read; surfaced on Ardour collect/watcher
+  }
+
+  return {
+    scannedSamples,
+    unregistered: [...unregSet],
+  };
 }
 
 async function walkPortableArdourFiles(
@@ -490,7 +521,55 @@ export async function createWorkbenchServer(
     };
   });
 
-  let lastArdourSha256: string | undefined;
+  let lastManualCollectSha256: string | undefined;
+
+  const ardourWatcher = await startDebouncedArdourWatcher({
+    songDir: options.songDir,
+    debounceMs: options.ardourDebounceMs,
+    readCurrentLock: async () => {
+      const lockPath = resolveSafeSubpath(options.songDir, "assets.lock.json");
+      return AssetsLockSchema.parse(JSON.parse(await readFile(lockPath, "utf-8")));
+    },
+    onCollected: async (collected) => {
+      if (!collected.updatedLock) return;
+      const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+      const lockPath = resolveSafeSubpath(options.songDir, "assets.lock.json");
+      const extraCreditsPath = resolveSafeSubpath(options.songDir, "CREDITS.extra.md");
+      await atomicWriteFile(lockPath, JSON.stringify(collected.updatedLock, null, 2));
+
+      const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+      const scannedSamples = await scanSongSamples(options.songDir);
+      const registeredPaths = new Set(collected.updatedLock.assets.map((a) => a.relativePath));
+      const unregistered = [
+        ...new Set([
+          ...scannedSamples.map((s) => s.relativePath).filter((p) => !registeredPaths.has(p)),
+          ...(collected.unregisteredArdourAudioSources ?? []),
+        ]),
+      ];
+      const extraMd = (await fileExists(extraCreditsPath))
+        ? await readFile(extraCreditsPath, "utf-8")
+        : undefined;
+      const report = evaluateBomAndBadges(project, collected.updatedLock, unregistered);
+      const creditsMarkdown = generateCreditsMarkdown(project, collected.updatedLock, report, extraMd);
+
+      await atomicWriteFile(
+        resolveSafeSubpath(options.songDir, "build/bom-report.json"),
+        JSON.stringify(report, null, 2),
+      );
+      await atomicWriteFile(
+        resolveSafeSubpath(options.songDir, "build/CREDITS.md"),
+        creditsMarkdown,
+      );
+    },
+  });
+
+  app.addHook("onClose", async () => {
+    await ardourWatcher.close();
+  });
+
+  app.get("/api/daw/ardour/watcher", async () => {
+    return { watcher: ardourWatcher.getState() };
+  });
 
   app.post("/api/daw/ardour/collect", async () => {
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
@@ -501,39 +580,47 @@ export async function createWorkbenchServer(
     const collected = await collectArdourSessionReadOnly({
       songDir: options.songDir,
       currentLock,
-      previousSessionSha256: lastArdourSha256,
+      previousSessionSha256: lastManualCollectSha256,
     });
 
     if (collected.status === "collected" && collected.updatedLock) {
-      lastArdourSha256 = collected.sessionSha256 ?? undefined;
+      lastManualCollectSha256 = collected.sessionSha256 ?? undefined;
+      ardourWatcher.syncSessionSha256(collected.sessionSha256, collected.parsed);
       await atomicWriteFile(lockPath, JSON.stringify(collected.updatedLock, null, 2));
       const scannedSamples = await scanSongSamples(options.songDir);
       const registeredPaths = new Set(collected.updatedLock.assets.map((a) => a.relativePath));
       const unregistered = [
-        ...scannedSamples.map((s) => s.relativePath).filter((p) => !registeredPaths.has(p)),
-        ...(collected.unregisteredArdourAudioSources ?? []),
+        ...new Set([
+          ...scannedSamples.map((s) => s.relativePath).filter((p) => !registeredPaths.has(p)),
+          ...(collected.unregisteredArdourAudioSources ?? []),
+        ]),
       ];
       const report = evaluateBomAndBadges(project, collected.updatedLock, unregistered);
       return {
         status: collected.status,
         sessionRelativePath: collected.sessionRelativePath,
-        parsedSummary: {
-          formatVersion: collected.parsed?.formatVersion,
-          routeCount: collected.parsed?.routes.length ?? 0,
-          sourceCount: collected.parsed?.sources.length ?? 0,
-          hardcodedPathWarnings: collected.parsed?.hardcodedPathWarnings ?? [],
-        },
+        parsedSummary: collected.parsed
+          ? summarizeParsedArdourSession(collected.parsed)
+          : {
+              formatVersion: 0,
+              routeCount: 0,
+              sourceCount: 0,
+              totalTakePlaylists: 0,
+              routes: [],
+              hardcodedPathWarnings: [],
+            },
         discoveredPluginCount: collected.discoveredPluginCount,
         unregisteredArdourAudioSources: collected.unregisteredArdourAudioSources,
+        watcher: ardourWatcher.getState(),
         report,
         lock: collected.updatedLock,
       };
     }
 
-    return collected;
+    return { ...collected, watcher: ardourWatcher.getState() };
   });
 
-  app.post("/api/daw/ardour/relativize-paths", async (req, reply) => {
+  app.post("/api/daw/ardour/relativize-paths", async (_req, reply) => {
     const ardourDir = resolveSafeSubpath(options.songDir, "daw/ardour-session");
     if (!(await fileExists(ardourDir))) {
       return reply.code(404).send({ error: "No daw/ardour-session directory found" });
@@ -551,7 +638,8 @@ export async function createWorkbenchServer(
     const { rewrittenXml, rewrittenCount } = rewriteHardcodedPathsInArdourXml(xml);
     if (rewrittenCount > 0) {
       await atomicWriteFile(full, rewrittenXml);
-      lastArdourSha256 = undefined;
+      lastManualCollectSha256 = undefined;
+      ardourWatcher.syncSessionSha256(null);
     }
     return { ok: true, rewrittenCount };
   });
@@ -563,11 +651,10 @@ export async function createWorkbenchServer(
 
     const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
     const lock = AssetsLockSchema.parse(JSON.parse(await readFile(lockPath, "utf-8")));
-    const scannedSamples = await scanSongSamples(options.songDir);
-    const registeredPaths = new Set(lock.assets.map((a) => a.relativePath));
-    const unregistered = scannedSamples
-      .map((s) => s.relativePath)
-      .filter((p) => !registeredPaths.has(p));
+    const { scannedSamples, unregistered } = await collectAllUnregisteredAudioSources(
+      options.songDir,
+      lock,
+    );
 
     const extraMd = (await fileExists(extraCreditsPath))
       ? await readFile(extraCreditsPath, "utf-8")
@@ -585,7 +672,14 @@ export async function createWorkbenchServer(
       creditsMarkdown,
     );
 
-    return { lock, scannedSamples, unregistered, report, creditsMarkdown };
+    return {
+      lock,
+      scannedSamples,
+      unregistered,
+      report,
+      creditsMarkdown,
+      ardourWatcher: ardourWatcher.getState(),
+    };
   });
 
   app.put("/api/bom", async (req) => {
@@ -595,11 +689,10 @@ export async function createWorkbenchServer(
 
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
-    const scannedSamples = await scanSongSamples(options.songDir);
-    const registeredPaths = new Set(lock.assets.map((a) => a.relativePath));
-    const unregistered = scannedSamples
-      .map((s) => s.relativePath)
-      .filter((p) => !registeredPaths.has(p));
+    const { scannedSamples, unregistered } = await collectAllUnregisteredAudioSources(
+      options.songDir,
+      lock,
+    );
 
     const report = evaluateBomAndBadges(project, lock, unregistered);
     const creditsMarkdown = generateCreditsMarkdown(project, lock, report);
@@ -721,11 +814,7 @@ export async function createWorkbenchServer(
     const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
     const lock = AssetsLockSchema.parse(JSON.parse(await readFile(lockPath, "utf-8")));
 
-    const scannedSamples = await scanSongSamples(options.songDir);
-    const registeredPaths = new Set(lock.assets.map((a) => a.relativePath));
-    const unregistered = scannedSamples
-      .map((s) => s.relativePath)
-      .filter((p) => !registeredPaths.has(p));
+    const { unregistered } = await collectAllUnregisteredAudioSources(options.songDir, lock);
 
     const bomReport = evaluateBomAndBadges(project, lock, unregistered);
     const creditsMarkdown = generateCreditsMarkdown(project, lock, bomReport);
@@ -769,10 +858,13 @@ export async function createWorkbenchServer(
         const stemSlug = stem.fileName.replace(/\.wav$/i, "");
         let stemAudioRel = `audio/stems/${stemSlug}.opus`;
         let stemTp: number | null = null;
+        let stemPreSkip: number | null = null;
 
         if (ffmpeg.available && ffmpeg.binaryPath) {
           const outOpus = path.join(stemsOutDir, `${stemSlug}.opus`);
           await transcodeToOpusPreview(ffmpeg.binaryPath, stemPath, outOpus);
+          const opusHead = parseOggOpusHeader(new Uint8Array(await readFile(outOpus)));
+          stemPreSkip = opusHead?.preSkipSamples ?? null;
           const ebu = await measureEbur128WithFfmpeg(ffmpeg.binaryPath, outOpus);
           stemTp = ebu.truePeakDbtp;
         } else {
@@ -788,6 +880,7 @@ export async function createWorkbenchServer(
           audioFile: stemAudioRel,
           waveformPeaks: wavParsed.waveformPeaks,
           truePeakDbtp: stemTp,
+          preSkipSamples: stemPreSkip,
         });
       }
     }

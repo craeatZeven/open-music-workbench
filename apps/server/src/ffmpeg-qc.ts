@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { parseOggOpusHeader } from "@omp/core";
 import {
   computeBestAlignmentOffsetSamples,
   parseWavBuffer,
@@ -45,6 +46,7 @@ export interface FullAudioQcReport {
     generated: boolean;
     relativePath: string | null;
     truePeakDbtp: number | null;
+    preSkipSamples: number | null;
   };
   stemsCheck: {
     stemCount: number;
@@ -219,6 +221,7 @@ export async function runReleaseQualityControl(params: {
   let masterEbu: Ebur128Metrics = { integratedLufs: null, lraLu: null, truePeakDbtp: null };
   let opusGenerated = false;
   let opusTp: number | null = null;
+  let opusPreSkipSamples: number | null = null;
   let opusRelPath: string | null = null;
 
   if (ffmpeg.available && ffmpeg.binaryPath) {
@@ -241,6 +244,8 @@ export async function runReleaseQualityControl(params: {
       await transcodeToOpusPreview(ffmpeg.binaryPath, masterPath, params.opusOutputPath);
       opusGenerated = true;
       opusRelPath = path.relative(params.workspaceRoot, params.opusOutputPath).replace(/\\/g, "/");
+      const opusHeader = parseOggOpusHeader(new Uint8Array(await readFile(params.opusOutputPath)));
+      opusPreSkipSamples = opusHeader?.preSkipSamples ?? null;
       const previewEbu = await measureEbur128WithFfmpeg(ffmpeg.binaryPath, params.opusOutputPath);
       opusTp = previewEbu.truePeakDbtp;
       if (opusTp != null && opusTp > -0.5) {
@@ -275,6 +280,7 @@ export async function runReleaseQualityControl(params: {
       generated: opusGenerated,
       relativePath: opusRelPath,
       truePeakDbtp: opusTp,
+      preSkipSamples: opusPreSkipSamples,
     },
     stemsCheck: {
       stemCount: parsedStems.length,

@@ -10,6 +10,7 @@ import {
   evaluateBomAndBadges,
   generateArdourSeedSession,
   parseArdourSessionXml,
+  parseOggOpusHeader,
   readUncompressedZipEntries,
   reconcileLockWithArdourSession,
   remapDrumMidiNote,
@@ -189,5 +190,112 @@ describe("P2-3: 4-Layer Theory Analysis, Genre Recipes & Glossary", () => {
     expect(analysis.pitchedLayerNotes.harmony.length).toBeGreaterThan(0);
     expect(GENRE_RECIPES.length).toBeGreaterThanOrEqual(4);
     expect(THEORY_GLOSSARY["SecondaryDominant"]?.soundQuestRefUrl).toContain("music-theory.aizcutei.com");
+  });
+});
+
+describe("P2-2b & P2-4b: Bus DAG Taint Propagation, Soundbank Separation & Ogg Opus Pre-Skip", () => {
+  it("propagates intermediate Aux/Group Bus plugins and separates Sfizz BSD engine from Salamander Drumkit CC-BY-SA content", () => {
+    const busAndSoundbankXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Session version="7003" name="bus-taint-test" sample-rate="48000">
+  <ProgramVersion created-with="Ardour 8.6" modified-with="Ardour 8.6"/>
+  <Sources/>
+  <Routes>
+    <Route id="10" name="Master" default-type="audio">
+      <PresentationInfo order="0" flags="MasterOut"/>
+      <Processor id="11" name="Master Out" active="1" type="main-outs"/>
+    </Route>
+    <Route id="20" name="Drum Bus" default-type="audio">
+      <Processor id="21" name="LSP Stereo Compressor" active="1" type="lv2" unique-id="http://lsp-plug.in/plugins/lv2/comp_stereo" plugin-version="1.2.14"/>
+    </Route>
+    <Route id="30" name="01 - Drums" default-type="midi">
+      <IO name="01 - Drums" id="31" direction="Output" default-type="audio">
+        <Port type="audio" name="01 - Drums/audio_out 1">
+          <Connection other="Drum Bus/audio_in 1"/>
+        </Port>
+      </IO>
+      <Processor id="32" name="Sfizz" active="1" type="lv2" unique-id="http://sfztools.github.io/sfizz" plugin-version="1.2.3">
+        <lv2 state-dir="state1" sfz-file="SalamanderDrumkit/ALL.sfz"/>
+      </Processor>
+      <Processor id="33" name="Drum Bus" active="1" type="intsend"/>
+      <Diskstream playlist="Drums.1" id="34" name="Drums"/>
+    </Route>
+  </Routes>
+  <Playlists>
+    <Playlist id="40" name="Drums.1" type="midi" orig-track-id="30"/>
+  </Playlists>
+  <UnusedPlaylists/>
+</Session>`;
+
+    const parsed = parseArdourSessionXml(busAndSoundbankXml);
+    const drumRoute = parsed.routes.find((r) => r.id === "30")!;
+    expect(drumRoute.downstreamRouteNames).toContain("Drum Bus");
+    expect(drumRoute.processors).toHaveLength(1); // internal "intsend" excluded from external plugins!
+    expect(drumRoute.processors[0]?.version).toBe("1.2.3");
+    expect(drumRoute.processors[0]?.soundbanks[0]?.bankId).toBe("salamander-drumkit");
+
+    const proj = createDefaultOmpProject();
+    const baseLock: AssetsLock = {
+      $schema: "https://open-music-workbench.org/schemas/assets.lock.v0.1.schema.json",
+      lockVersion: "0.1.0",
+      chosenProjectLicenses: { master: "CC-BY-4.0", composition: "CC0-1.0" },
+      assets: [],
+      plugins: [],
+      stems: [
+        {
+          id: "s-drums",
+          fileName: "01-drums.wav",
+          layerRole: "drums",
+          sourceAssetIds: [],
+          sourcePluginIds: [],
+          publishAsOpenStem: true,
+          chosenLicense: "CC-BY-4.0",
+        },
+      ],
+    };
+
+    const rec = reconcileLockWithArdourSession(baseLock, parsed, "daw/ardour-session/bus-taint-test.ardour");
+    // Both Sfizz (track) AND LSP Stereo Compressor (intermediate Drum Bus) must propagate onto s-drums
+    expect(rec.updatedLock.stems[0]?.sourcePluginIds).toHaveLength(2);
+    // Salamander Drumkit SFZ content (CC-BY-SA-3.0) auto-registered & linked onto s-drums
+    expect(rec.updatedLock.stems[0]?.sourceAssetIds).toContain("soundbank-salamander-drumkit");
+
+    // With CC-BY-4.0 chosen, ShareAlike lower-bound blocks compliance
+    const blockedReport = evaluateBomAndBadges(proj, rec.updatedLock, []);
+    expect(blockedReport.opennessBadge).toBe("None");
+    expect(blockedReport.findings.map((f) => f.code)).toContain("STEM_LICENSE_INCOMPATIBLE");
+
+    // Upgrading master & drum stem to CC-BY-SA-4.0 satisfies ShareAlike and earns 100% Reproducible!
+    const saLock: AssetsLock = {
+      ...rec.updatedLock,
+      chosenProjectLicenses: { master: "CC-BY-SA-4.0", composition: "CC0-1.0" },
+      stems: rec.updatedLock.stems.map((s) => ({ ...s, chosenLicense: "CC-BY-SA-4.0" })),
+    };
+    const passedReport = evaluateBomAndBadges(proj, saLock, []);
+    expect(passedReport.opennessBadge).toBe("100% Reproducible");
+    expect(passedReport.requiresShareAlikeTag).toBe(true);
+  });
+
+  it("parses RFC 7845 Ogg OpusHead pre-skip sample count and rejects non-Ogg streams", () => {
+    expect(parseOggOpusHeader(new Uint8Array([0x49, 0x44, 0x33, 0x04]))).toBeNull();
+
+    const fakeOggOpus = new Uint8Array(64);
+    // "OggS" at 0..3
+    fakeOggOpus.set([0x4f, 0x67, 0x67, 0x53], 0);
+    // "OpusHead" at offset 28
+    fakeOggOpus.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 28);
+    const dv = new DataView(fakeOggOpus.buffer, 28, 19);
+    dv.setUint8(8, 1); // version 1
+    dv.setUint8(9, 2); // stereo
+    dv.setUint16(10, 312, true); // 312 samples pre-skip at 48kHz
+    dv.setUint32(12, 48000, true); // 48000 Hz input rate
+    dv.setInt16(16, 0, true); // 0 dB gain
+    dv.setUint8(18, 0); // mapping family 0
+
+    const parsed = parseOggOpusHeader(fakeOggOpus);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.preSkipSamples).toBe(312);
+    expect(parsed?.preSkipSeconds).toBe(0.0065);
+    expect(parsed?.channels).toBe(2);
+    expect(parsed?.inputSampleRate).toBe(48000);
   });
 });

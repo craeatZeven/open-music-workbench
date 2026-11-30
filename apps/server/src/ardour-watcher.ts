@@ -95,6 +95,44 @@ export async function collectArdourSessionReadOnly(params: {
   };
 }
 
+export interface ArdourParsedSummary {
+  sessionName: string;
+  formatVersion: number;
+  modifiedWith?: string;
+  routeCount: number;
+  sourceCount: number;
+  totalTakePlaylists: number;
+  routes: Array<{
+    id: string;
+    name: string;
+    isMaster: boolean;
+    takePlaylistsCount: number;
+    processorNames: string[];
+    downstreamRouteNames: string[];
+  }>;
+  hardcodedPathWarnings: string[];
+}
+
+export function summarizeParsedArdourSession(parsed: ParsedArdourSession): ArdourParsedSummary {
+  return {
+    sessionName: parsed.sessionName,
+    formatVersion: parsed.formatVersion,
+    modifiedWith: parsed.modifiedWith,
+    routeCount: parsed.routes.length,
+    sourceCount: parsed.sources.length,
+    totalTakePlaylists: parsed.routes.reduce((sum, r) => sum + r.takePlaylistsCount, 0),
+    routes: parsed.routes.map((r) => ({
+      id: r.id,
+      name: r.name,
+      isMaster: r.isMaster,
+      takePlaylistsCount: r.takePlaylistsCount,
+      processorNames: r.processors.map((p) => p.name),
+      downstreamRouteNames: r.downstreamRouteNames,
+    })),
+    hardcodedPathWarnings: parsed.hardcodedPathWarnings,
+  };
+}
+
 export interface ArdourWatcherState {
   active: boolean;
   watchedDirectory: string;
@@ -106,13 +144,17 @@ export interface ArdourWatcherState {
   lastSessionSha256: string | null;
   lastCollectedAt: string | null;
   lastError: string | null;
+  lastParsedSummary: ArdourParsedSummary | null;
 }
 
 export interface DebouncedArdourWatcher {
   getState: () => ArdourWatcherState;
+  syncSessionSha256: (sha256: string | null, parsed?: ParsedArdourSession) => void;
   triggerCheckNow: () => Promise<void>;
   close: () => Promise<void>;
 }
+
+const MAX_LOCKED_RETRIES = 5;
 
 /**
  * Starts a debounced, strictly read-only filesystem watcher over `<songDir>/daw`
@@ -143,6 +185,7 @@ export async function startDebouncedArdourWatcher(params: {
     lastSessionSha256: null,
     lastCollectedAt: null,
     lastError: null,
+    lastParsedSummary: null,
   };
 
   let closed = false;
@@ -150,6 +193,7 @@ export async function startDebouncedArdourWatcher(params: {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   let rerunRequested = false;
+  let lockedRetryCount = 0;
 
   const scheduleFlush = (delay = debounceMs) => {
     if (closed) return;
@@ -174,14 +218,25 @@ export async function startDebouncedArdourWatcher(params: {
       state.lastError = null;
 
       if (res.status === "collected" && res.updatedLock) {
+        lockedRetryCount = 0;
         state.lastSessionSha256 = res.sessionSha256;
         state.autoCollectCount += 1;
         state.lastCollectedAt = new Date().toISOString();
+        if (res.parsed) {
+          state.lastParsedSummary = summarizeParsedArdourSession(res.parsed);
+        }
         await params.onCollected(res);
       } else if (res.status === "skipped-locked") {
         state.skippedLockedCount += 1;
-      } else if (res.status === "unchanged") {
-        state.unchangedCount += 1;
+        if (lockedRetryCount < MAX_LOCKED_RETRIES && !closed) {
+          lockedRetryCount += 1;
+          scheduleFlush(debounceMs);
+        }
+      } else {
+        lockedRetryCount = 0;
+        if (res.status === "unchanged") {
+          state.unchangedCount += 1;
+        }
       }
     } catch (err) {
       state.lastStatus = "error";
@@ -249,6 +304,13 @@ export async function startDebouncedArdourWatcher(params: {
 
   return {
     getState: () => ({ ...state }),
+    syncSessionSha256: (sha256: string | null, parsed?: ParsedArdourSession) => {
+      state.lastSessionSha256 = sha256;
+      lockedRetryCount = 0;
+      if (parsed) {
+        state.lastParsedSummary = summarizeParsedArdourSession(parsed);
+      }
+    },
     triggerCheckNow: async () => {
       await runSerializedFlush();
     },

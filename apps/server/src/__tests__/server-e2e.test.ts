@@ -368,4 +368,217 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
       await rm(tmpAlbumDir, { recursive: true, force: true });
     }
   }, 45000);
+
+  it("auto-collects Ardour saves via debounced read-only watcher, skips mid-write locks, and relativizes hardcoded paths", async () => {
+    const watchSongDir = await mkdtemp(path.join(os.tmpdir(), "omp-watcher-e2e-"));
+    const watchSrv = await createWorkbenchServer({
+      workspaceRoot,
+      songDir: watchSongDir,
+      ardourDebounceMs: 40,
+    });
+    await watchSrv.app.ready();
+
+    try {
+      const ompBefore = await readFile(path.join(watchSongDir, "project.omp.json"), "utf-8");
+      const ardourDir = path.join(watchSongDir, "daw", "ardour-session");
+      await mkdir(ardourDir, { recursive: true });
+
+      // 1. Simulate mid-write state (.pending file + truncated XML without </Session>)
+      const pendingFile = path.join(ardourDir, "live.ardour.pending");
+      const sessionFile = path.join(ardourDir, "live.ardour");
+      await writeFile(pendingFile, "saving...");
+      await writeFile(sessionFile, '<?xml version="1.0"?><Session version="7003" name="live">');
+
+      await new Promise((r) => setTimeout(r, 90));
+      const midStateRes = await watchSrv.app.inject({
+        method: "GET",
+        url: "/api/daw/ardour/watcher",
+        headers: { host: "127.0.0.1:4321" },
+      });
+      expect(midStateRes.statusCode).toBe(200);
+      expect(midStateRes.json().watcher.active).toBe(true);
+      expect(midStateRes.json().watcher.autoCollectCount).toBe(0);
+      expect(midStateRes.json().watcher.skippedLockedCount).toBeGreaterThanOrEqual(1);
+
+      // 2. Remove .pending and perform burst writes with complete Ardour 8 XML containing a hardcoded Windows path
+      await rm(pendingFile, { force: true });
+      const validArdourXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Session version="7003" name="live" sample-rate="48000">
+  <ProgramVersion created-with="Ardour 8.6" modified-with="Ardour 8.6"/>
+  <Sources>
+    <Source id="201" name="mystery-riff.wav" type="audio" origin="C:\\Users\\Producer\\Desktop\\mystery-riff.wav"/>
+  </Sources>
+  <Routes>
+    <Route id="300" name="Master" default-type="audio">
+      <PresentationInfo order="0" flags="MasterOut"/>
+      <Processor id="301" name="Dragonfly Hall" active="1" type="lv2" unique-id="urn:dragonfly:hall"/>
+    </Route>
+    <Route id="400" name="01 - Drums" default-type="audio">
+      <Processor id="401" name="Sfizz" active="1" type="lv2" unique-id="http://sfztools.github.io/sfizz"/>
+      <Diskstream playlist="Drums.1" id="402" name="Drums"/>
+    </Route>
+  </Routes>
+  <Playlists>
+    <Playlist id="501" name="Drums.1" type="audio" orig-track-id="400">
+      <Region id="601" name="riff" source-0="201"/>
+    </Playlist>
+  </Playlists>
+  <UnusedPlaylists/>
+</Session>`;
+
+      await writeFile(sessionFile, validArdourXml);
+      await writeFile(sessionFile, validArdourXml); // redundant burst write
+
+      // Poll up to 1s for debounced watcher auto-collection to settle
+      let settledWatcher: any = null;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const stRes = await watchSrv.app.inject({
+          method: "GET",
+          url: "/api/daw/ardour/watcher",
+          headers: { host: "127.0.0.1:4321" },
+        });
+        settledWatcher = stRes.json().watcher;
+        if (settledWatcher.autoCollectCount >= 1) break;
+      }
+
+      expect(settledWatcher.autoCollectCount).toBe(1);
+      expect(settledWatcher.lastParsedSummary.hardcodedPathWarnings).toHaveLength(1);
+
+      // Composition SSoT must remain 100% untouched by watcher
+      const ompAfter = await readFile(path.join(watchSongDir, "project.omp.json"), "utf-8");
+      expect(ompAfter).toBe(ompBefore);
+
+      // Unregistered audio source inside .ardour MUST block badge on GET /api/bom too!
+      const bomRes = await watchSrv.app.inject({
+        method: "GET",
+        url: "/api/bom",
+        headers: { host: "127.0.0.1:4321" },
+      });
+      expect(bomRes.json().report.opennessBadge).toBe("None");
+      expect(bomRes.json().unregistered).toContain("C:\\Users\\Producer\\Desktop\\mystery-riff.wav");
+
+      // Relativize hardcoded Windows path via endpoint
+      const relRes = await watchSrv.app.inject({
+        method: "POST",
+        url: "/api/daw/ardour/relativize-paths",
+        headers: { host: "127.0.0.1:4321", "x-omp-token": watchSrv.sessionToken },
+      });
+      expect(relRes.statusCode).toBe(200);
+      expect(relRes.json().rewrittenCount).toBe(1);
+      const rewrittenXml = await readFile(sessionFile, "utf-8");
+      expect(rewrittenXml).toContain('origin="mystery-riff.wav"');
+      expect(rewrittenXml).not.toContain("C:\\Users\\Producer");
+    } finally {
+      await watchSrv.app.close();
+      await rm(watchSongDir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("extracts FFmpeg Opus pre-skip samples and maps >4 arbitrary stems into layer bus groups in showcase", async () => {
+    const multiStemDir = await mkdtemp(path.join(os.tmpdir(), "omp-6stem-e2e-"));
+    const multiSrv = await createWorkbenchServer({
+      workspaceRoot,
+      songDir: multiStemDir,
+    });
+    await multiSrv.app.ready();
+
+    try {
+      // Create 6 aligned stems across 5 layer roles (including 2 drum stems grouped into drums bus)
+      const frames = 24000; // 0.5s @ 48kHz
+      const stemDefs = [
+        { id: "st-1", fileName: "01-kick.wav", layerRole: "drums" as const, amp: 0.2 },
+        { id: "st-2", fileName: "02-snare.wav", layerRole: "drums" as const, amp: 0.15 },
+        { id: "st-3", fileName: "03-bass.wav", layerRole: "bass" as const, amp: 0.2 },
+        { id: "st-4", fileName: "04-pad.wav", layerRole: "harmony" as const, amp: 0.15 },
+        { id: "st-5", fileName: "05-lead.wav", layerRole: "melody" as const, amp: 0.15 },
+        { id: "st-6", fileName: "06-vocal.wav", layerRole: "vocal" as const, amp: 0.1 },
+      ];
+
+      const masterL = new Float32Array(frames);
+      const masterR = new Float32Array(frames);
+      const stemsPath = path.join(multiStemDir, "release", "v1.0", "stems");
+      await rm(stemsPath, { recursive: true, force: true });
+      await mkdir(stemsPath, { recursive: true });
+
+      for (let idx = 0; idx < stemDefs.length; idx++) {
+        const def = stemDefs[idx]!;
+        const l = new Float32Array(frames);
+        const r = new Float32Array(frames);
+        const freq = 110 * (idx + 1);
+        for (let i = 0; i < frames; i++) {
+          const v = Math.sin((2 * Math.PI * freq * i) / 48000) * def.amp;
+          l[i] = v;
+          r[i] = v;
+          masterL[i]! += v;
+          masterR[i]! += v;
+        }
+        await writeFile(path.join(stemsPath, def.fileName), encodeStereo16BitWav(l, r, 48000));
+      }
+      await writeFile(
+        path.join(multiStemDir, "release", "v1.0", "master.wav"),
+        encodeStereo16BitWav(masterL, masterR, 48000),
+      );
+
+      const rawLock = JSON.parse(await readFile(path.join(multiStemDir, "assets.lock.json"), "utf-8"));
+      rawLock.stems = stemDefs.map((d) => ({
+        id: d.id,
+        fileName: d.fileName,
+        layerRole: d.layerRole,
+        sourceAssetIds: [],
+        sourcePluginIds: ["builtin-synth"],
+        publishAsOpenStem: true,
+        chosenLicense: "CC-BY-4.0",
+      }));
+
+      const putBom = await multiSrv.app.inject({
+        method: "PUT",
+        url: "/api/bom",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": multiSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify(rawLock),
+      });
+      expect(putBom.statusCode).toBe(200);
+
+      const buildRes = await multiSrv.app.inject({
+        method: "POST",
+        url: "/api/showcase/build",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": multiSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify({}),
+      });
+      expect(buildRes.statusCode).toBe(200);
+      expect(buildRes.json().opusStemCount).toBe(6);
+      expect(buildRes.json().qcPassed).toBe(true);
+
+      const dataJson = JSON.parse(
+        await readFile(path.join(multiStemDir, "build", "showcase-dist", "showcase-data.json"), "utf-8"),
+      );
+      expect(dataJson.stemTracks).toHaveLength(6);
+      expect(dataJson.busGroups).toHaveLength(5);
+      const drumBus = dataJson.busGroups.find((g: any) => g.role === "drums");
+      expect(drumBus.stemIds).toEqual(["st-1", "st-2"]);
+
+      const qcJson = JSON.parse(
+        await readFile(path.join(multiStemDir, "build", "qc-report.json"), "utf-8"),
+      );
+      if (qcJson.ffmpegUsed) {
+        expect(qcJson.opusPreview.preSkipSamples).toBeGreaterThan(0);
+        expect(dataJson.stemTracks[0].preSkipSamples).toBeGreaterThan(0);
+      }
+
+      const html = await readFile(path.join(multiStemDir, "build", "showcase-dist", "index.html"), "utf-8");
+      expect(html).toContain('id="busGroupBar"');
+      expect(html).toContain("WebAudio 硬件时钟零偏移锁相");
+    } finally {
+      await multiSrv.app.close();
+      await rm(multiStemDir, { recursive: true, force: true });
+    }
+  }, 45000);
 });
