@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { watch, type FSWatcher } from "node:fs";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   parseArdourSessionXml,
@@ -91,5 +92,180 @@ export async function collectArdourSessionReadOnly(params: {
     updatedLock: reconciled.updatedLock,
     discoveredPluginCount: reconciled.discoveredPluginCount,
     unregisteredArdourAudioSources: reconciled.unregisteredArdourAudioSources,
+  };
+}
+
+export interface ArdourWatcherState {
+  active: boolean;
+  watchedDirectory: string;
+  debounceMs: number;
+  autoCollectCount: number;
+  skippedLockedCount: number;
+  unchangedCount: number;
+  lastStatus: ArdourReadOnlyCollectionResult["status"] | "idle" | "error";
+  lastSessionSha256: string | null;
+  lastCollectedAt: string | null;
+  lastError: string | null;
+}
+
+export interface DebouncedArdourWatcher {
+  getState: () => ArdourWatcherState;
+  triggerCheckNow: () => Promise<void>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Starts a debounced, strictly read-only filesystem watcher over `<songDir>/daw`
+ * (PRD §2.2 & §7 Phase 2):
+ * - Coalesces bursty DAW save events via `debounceMs`
+ * - Safely skips transient `.pending` / `.lock` / incomplete XML states and retries once unlocked
+ * - Deduplicates via content SHA-256 so redundant saves do not rewrite BOM reports
+ * - Never writes to `daw/` or `project.omp.json` (Composition SSoT remains untouched)
+ */
+export async function startDebouncedArdourWatcher(params: {
+  songDir: string;
+  debounceMs?: number;
+  readCurrentLock: () => Promise<AssetsLock>;
+  onCollected: (result: ArdourReadOnlyCollectionResult) => Promise<void>;
+}): Promise<DebouncedArdourWatcher> {
+  const debounceMs = Math.max(30, params.debounceMs ?? 250);
+  const dawRootDir = resolveSafeSubpath(params.songDir, "daw");
+  await mkdir(dawRootDir, { recursive: true });
+
+  const state: ArdourWatcherState = {
+    active: false,
+    watchedDirectory: "daw/ardour-session",
+    debounceMs,
+    autoCollectCount: 0,
+    skippedLockedCount: 0,
+    unchangedCount: 0,
+    lastStatus: "idle",
+    lastSessionSha256: null,
+    lastCollectedAt: null,
+    lastError: null,
+  };
+
+  let closed = false;
+  let fsWatcher: FSWatcher | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight: Promise<void> | null = null;
+  let rerunRequested = false;
+
+  const scheduleFlush = (delay = debounceMs) => {
+    if (closed) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void runSerializedFlush();
+    }, delay);
+    debounceTimer.unref?.();
+  };
+
+  const executeSingleCheck = async (): Promise<void> => {
+    if (closed) return;
+    try {
+      const currentLock = await params.readCurrentLock();
+      const res = await collectArdourSessionReadOnly({
+        songDir: params.songDir,
+        currentLock,
+        previousSessionSha256: state.lastSessionSha256 ?? undefined,
+      });
+      state.lastStatus = res.status;
+      state.lastError = null;
+
+      if (res.status === "collected" && res.updatedLock) {
+        state.lastSessionSha256 = res.sessionSha256;
+        state.autoCollectCount += 1;
+        state.lastCollectedAt = new Date().toISOString();
+        await params.onCollected(res);
+      } else if (res.status === "skipped-locked") {
+        state.skippedLockedCount += 1;
+      } else if (res.status === "unchanged") {
+        state.unchangedCount += 1;
+      }
+    } catch (err) {
+      state.lastStatus = "error";
+      state.lastError = err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  const runSerializedFlush = async (): Promise<void> => {
+    if (closed) return;
+    if (inFlight) {
+      rerunRequested = true;
+      return inFlight;
+    }
+    inFlight = (async () => {
+      do {
+        rerunRequested = false;
+        await executeSingleCheck();
+      } while (rerunRequested && !closed);
+    })().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+
+  const shouldReactToFilename = (filename: string | Buffer | null): boolean => {
+    if (!filename) return true;
+    const norm = String(filename).replace(/\\/g, "/").toLowerCase();
+    // Ignore high-frequency peak/waveform cache and backup files
+    if (
+      norm.includes("/peaks/") ||
+      norm.endsWith(".peak") ||
+      norm.endsWith(".bak") ||
+      norm.endsWith(".tmp")
+    ) {
+      return false;
+    }
+    return (
+      norm.includes("ardour-session") ||
+      norm.endsWith(".ardour") ||
+      norm.endsWith(".pending") ||
+      norm.endsWith(".lock")
+    );
+  };
+
+  try {
+    fsWatcher = watch(dawRootDir, { recursive: true, persistent: false }, (_event, filename) => {
+      if (shouldReactToFilename(filename)) {
+        scheduleFlush();
+      }
+    });
+    state.active = true;
+  } catch {
+    try {
+      fsWatcher = watch(dawRootDir, { persistent: false }, (_event, filename) => {
+        if (shouldReactToFilename(filename)) {
+          scheduleFlush();
+        }
+      });
+      state.active = true;
+    } catch (err) {
+      state.active = false;
+      state.lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return {
+    getState: () => ({ ...state }),
+    triggerCheckNow: async () => {
+      await runSerializedFlush();
+    },
+    close: async () => {
+      closed = true;
+      state.active = false;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (fsWatcher) {
+        fsWatcher.close();
+        fsWatcher = null;
+      }
+      if (inFlight) {
+        await inFlight;
+      }
+    },
   };
 }

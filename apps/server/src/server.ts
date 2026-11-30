@@ -29,7 +29,10 @@ import {
   type ReproducibleSourceFileEntry,
   type ShowcaseStemTrackInput,
 } from "@omp/showcase-builder";
-import { collectArdourSessionReadOnly } from "./ardour-watcher.js";
+import {
+  collectArdourSessionReadOnly,
+  startDebouncedArdourWatcher,
+} from "./ardour-watcher.js";
 import {
   detectFfmpeg,
   measureEbur128WithFfmpeg,

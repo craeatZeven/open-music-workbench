@@ -313,15 +313,15 @@ export function reconcileLockWithArdourSession(
   }
 
   const routePluginIds = new Map<string, string[]>();
-  let discoveredPluginCount = 0;
+  const sessionPluginKeys = new Set<string>();
 
   for (const route of parsed.routes) {
     const idsForRoute: string[] = [];
     for (const proc of route.processors) {
       const key = proc.uniqueId || proc.name;
+      sessionPluginKeys.add(key);
       let entry = pluginByKey.get(key);
       if (!entry) {
-        discoveredPluginCount++;
         const openMatch = KNOWN_OPEN_SOURCE_PLUGINS.find(
           (m) => m.matchUriOrName.test(proc.uniqueId) || m.matchUriOrName.test(proc.name),
         );
@@ -415,7 +415,7 @@ export function reconcileLockWithArdourSession(
 
   return {
     updatedLock,
-    discoveredPluginCount,
+    discoveredPluginCount: sessionPluginKeys.size,
     unregisteredArdourAudioSources,
   };
 }
