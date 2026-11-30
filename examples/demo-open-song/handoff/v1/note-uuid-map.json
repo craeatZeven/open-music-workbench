@@ -1,0 +1,119 @@
+[
+  {
+    "noteId": "n-01",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 76,
+    "startTick": 0,
+    "durationTicks": 1920,
+    "lyric": "晨"
+  },
+  {
+    "noteId": "n-02",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 79,
+    "startTick": 1920,
+    "durationTicks": 1920,
+    "lyric": "光"
+  },
+  {
+    "noteId": "n-03",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 77,
+    "startTick": 3840,
+    "durationTicks": 1920,
+    "lyric": "穿"
+  },
+  {
+    "noteId": "n-04",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 74,
+    "startTick": 5760,
+    "durationTicks": 1920,
+    "lyric": "越"
+  },
+  {
+    "noteId": "n-05",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 79,
+    "startTick": 7680,
+    "durationTicks": 1920,
+    "lyric": "云"
+  },
+  {
+    "noteId": "n-06",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 76,
+    "startTick": 9600,
+    "durationTicks": 1920,
+    "lyric": "海"
+  },
+  {
+    "noteId": "n-07",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 73,
+    "startTick": 11520,
+    "durationTicks": 2880,
+    "lyric": "闪"
+  },
+  {
+    "noteId": "n-08",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 74,
+    "startTick": 15360,
+    "durationTicks": 1920,
+    "lyric": "耀"
+  },
+  {
+    "noteId": "n-09",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 77,
+    "startTick": 17280,
+    "durationTicks": 1920,
+    "lyric": "在"
+  },
+  {
+    "noteId": "n-10",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 80,
+    "startTick": 19200,
+    "durationTicks": 2880,
+    "lyric": "天"
+  },
+  {
+    "noteId": "n-11",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 79,
+    "startTick": 23040,
+    "durationTicks": 1920,
+    "lyric": "际"
+  },
+  {
+    "noteId": "n-12",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 76,
+    "startTick": 24960,
+    "durationTicks": 1920,
+    "lyric": "归"
+  },
+  {
+    "noteId": "n-13",
+    "layerRole": "melody",
+    "midiChannel": 1,
+    "midi": 74,
+    "startTick": 26880,
+    "durationTicks": 3840,
+    "lyric": "航"
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "currentStage": "composition",
+  "compositionFrozen": false,
+  "latestRevision": 1,
+  "exports": [
+    {
+      "revision": 1,
+      "exportedAt": "2026-11-29T17:56:48.536Z",
+      "midiRelativePath": "handoff/v1/arrangement.mid",
+      "noteMapRelativePath": "handoff/v1/note-uuid-map.json",
+      "projectSha256": "97877fcf67cce6e925dff1092042cf294b7f010e56dfff2d4580e027c0cae106"
+    }
+  ]
+}

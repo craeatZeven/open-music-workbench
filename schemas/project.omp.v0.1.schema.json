@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-music-workbench.org/schemas/project.omp.v0.1.schema.json",
+  "title": "Open Music Package Project (v0.1)",
+  "type": "object",
+  "required": ["$schema", "ompVersion", "id", "title", "bpm", "ppq", "sections", "chords", "layers"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "ompVersion": { "const": "0.1.0" },
+    "id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "artist": { "type": "string" },
+    "description": { "type": "string" },
+    "genreTags": { "type": "array", "items": { "type": "string" } },
+    "moodTags": { "type": "array", "items": { "type": "string" } },
+    "bpm": { "type": "number", "minimum": 20, "maximum": 300 },
+    "ppq": { "const": 960 },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "startBar", "barCount", "keyTonic", "keyMode", "timeSignature"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "kind": { "enum": ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Instrumental", "Outro"] },
+          "startBar": { "type": "integer", "minimum": 1 },
+          "barCount": { "type": "integer", "minimum": 1 },
+          "keyTonic": { "type": "string" },
+          "keyMode": { "enum": ["major", "minor"] },
+          "timeSignature": {
+            "type": "tuple",
+            "prefixItems": [{ "type": "integer", "minimum": 1 }, { "enum": [2, 4, 8, 16] }]
+          }
+        }
+      }
+    },
+    "chords": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "symbol", "startTick", "durationTicks"],
+        "properties": {
+          "id": { "type": "string" },
+          "symbol": { "type": "string" },
+          "startTick": { "type": "integer", "minimum": 0 },
+          "durationTicks": { "type": "integer", "minimum": 1 },
+          "comment": { "type": "string" }
+        }
+      }
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["id", "role", "name", "midiChannel", "muted", "notes"],
+        "properties": {
+          "id": { "type": "string" },
+          "role": { "enum": ["drums", "bass", "harmony", "melody"] },
+          "name": { "type": "string" },
+          "midiChannel": { "type": "integer", "minimum": 1, "maximum": 16 },
+          "muted": { "type": "boolean" },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "midi", "startTick", "durationTicks", "velocity"],
+              "properties": {
+                "id": { "type": "string", "description": "Stable UUID for lyric & theory binding" },
+                "midi": { "type": "integer", "minimum": 0, "maximum": 127 },
+                "startTick": { "type": "integer", "minimum": 0 },
+                "durationTicks": { "type": "integer", "minimum": 1 },
+                "velocity": { "type": "integer", "minimum": 1, "maximum": 127 },
+                "lyric": { "type": "string" },
+                "phoneme": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

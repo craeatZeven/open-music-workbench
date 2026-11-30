@@ -1,0 +1,153 @@
+schemaVersion: "0.1.0"
+verifiedAt: "2026-11-30"
+policyNotes:
+  - "Pure GPL sample banks without an explicit musical-output audio exception are excluded from default recommendations."
+  - "MIT repository never bundles CC-BY or CC-BY-SA large sample libraries; they are downloaded on demand to user local cache with original LICENSE files."
+
+entries:
+  - id: "kenney-audio"
+    name: "Kenney Audio Assets"
+    kind: "sample-pack"
+    spdx: "CC0-1.0"
+    licenseCategory: "Public-Open"
+    url: "https://kenney.nl/assets/category:Audio"
+    format: ["WAV", "OGG"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Uniformly CC0-1.0 across all audio packs; zero attribution friction."
+
+  - id: "vsco2-ce"
+    name: "VSCO 2 Community Edition"
+    kind: "sfz-instrument"
+    spdx: "CC0-1.0"
+    licenseCategory: "Public-Open"
+    url: "https://versilian-studios.com/vsco-community/"
+    format: ["SFZ", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "~3GB orchestral strings, brass, woodwinds, and percussion under CC0-1.0."
+
+  - id: "vcsl"
+    name: "Versilian Community Sample Library (VCSL)"
+    kind: "sfz-instrument"
+    spdx: "CC0-1.0"
+    licenseCategory: "Public-Open"
+    url: "https://github.com/sgossner/VCSL"
+    format: ["SFZ", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "4GB+ acoustic, keyboard, folk, and world instruments under CC0-1.0."
+
+  - id: "salamander-grand-piano-v3"
+    name: "Salamander Grand Piano V3"
+    kind: "sfz-instrument"
+    spdx: "CC-BY-3.0"
+    licenseCategory: "Permissive-Attr"
+    author: "Alexander Holm"
+    url: "https://github.com/sfzinstruments/SalamanderGrandPiano"
+    format: ["SFZ", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "16-velocity acoustic grand piano. Must retain TASL attribution to Alexander Holm."
+
+  - id: "salamander-drumkit"
+    name: "Salamander Drumkit"
+    kind: "sfz-instrument"
+    spdx: "CC-BY-SA-3.0"
+    licenseCategory: "Copyleft-SA"
+    author: "Alexander Holm"
+    url: "https://github.com/sfzinstruments/SalamanderDrumkit"
+    format: ["SFZ", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: true
+    notes: "Allowed in 100% Reproducible tier per ADR #5; stems/mix containing these samples inherit CC-BY-SA."
+
+  - id: "drumgizmo-crocellkit"
+    name: "DrumGizmo Official Kit — CrocellKit"
+    kind: "drum-kit-content"
+    spdx: "CC-BY-4.0"
+    licenseCategory: "Permissive-Attr"
+    author: "DrumGizmo Team"
+    url: "https://drumgizmo.org/wiki/doku.php?id=kits:crocellkit"
+    format: ["DrumGizmo-XML", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Content kit licensed under CC-BY-4.0 (distinct from the LGPL-3.0-or-later DrumGizmo plugin engine)."
+
+  - id: "freesound-api"
+    name: "Freesound.org (Filtered CC0 / CC-BY)"
+    kind: "sample-hub"
+    spdx: "MIXED-PER-FILE"
+    licenseCategory: "Unknown"
+    url: "https://freesound.org/"
+    format: ["WAV", "FLAC", "OGG"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Per-file SPDX verification mandatory (filter CC0-1.0 or CC-BY-4.0; reject CC-BY-NC). Bundle raw CC0/CC-BY files into package with snapshot."
+
+  - id: "citizen-dj"
+    name: "Citizen DJ (Library of Congress)"
+    kind: "sample-hub"
+    spdx: "LicenseRef-LOC-NoKnownRestrictions"
+    licenseCategory: "Public-Open"
+    url: "https://citizendj.labs.loc.gov/"
+    format: ["WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    jurisdictionWarning: "Cleared as 'No Known Restrictions' in the US; verify neighboring/performer rights durations when publishing in CN/EU."
+
+  - id: "sfizz-plugin"
+    name: "Sfizz SFZ Sampler Engine"
+    kind: "open-plugin-synth"
+    spdx: "BSD-2-Clause"
+    licenseCategory: "Public-Open"
+    url: "https://sfz.tools/sfizz/"
+    lv2Uri: "http://sfztools.github.io/sfizz"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Open-source SFZ player; never bundle plugin binary in song package, record LV2 URI & version only."
+
+  - id: "surge-xt-plugin"
+    name: "Surge XT Hybrid Synthesizer"
+    kind: "open-plugin-synth"
+    spdx: "GPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://surge-synthesizer.github.io/"
+    lv2Uri: "https://surge-synthesizer.github.io/lv2/surge-xt"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Rendered audio output is unrestricted per GPL FAQ; disclose third-party/factory wavetable licenses if embedded in session state."
+
+  - id: "dragonfly-reverb"
+    name: "Dragonfly Reverb"
+    kind: "open-plugin-fx"
+    spdx: "GPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://michaelwillis.github.io/dragonfly-reverb/"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+
+  - id: "lsp-plugins"
+    name: "Linux Studio Plugins (LSP)"
+    kind: "open-plugin-fx"
+    spdx: "LGPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://lsp-plug.in/"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://open-music-workbench.org/schemas/assets.lock.v0.1.schema.json",
+  "lockVersion": "0.1.0",
+  "chosenProjectLicenses": {
+    "master": "CC-BY-4.0",
+    "composition": "CC0-1.0",
+    "defaultStem": "CC-BY-4.0"
+  },
+  "dawEngine": {
+    "name": "Ardour",
+    "version": "8.6",
+    "isOpenSourceDaw": true,
+    "sessionPath": "daw/ardour-session/demo.ardour"
+  },
+  "assets": [],
+  "plugins": [
+    {
+      "id": "builtin-synth",
+      "name": "Open Music Workbench Pure Synth",
+      "format": "BuiltIn",
+      "pluginKind": "pure-synth-or-fx",
+      "spdx": "MIT",
+      "isOpenSource": true,
+      "sourceUrl": "https://github.com/open-music-workbench"
+    }
+  ],
+  "stems": [
+    {
+      "id": "s-drums",
+      "fileName": "01-drums.wav",
+      "layerRole": "drums",
+      "sourceAssetIds": [],
+      "sourcePluginIds": [
+        "builtin-synth"
+      ],
+      "publishAsOpenStem": true,
+      "chosenLicense": "CC-BY-4.0"
+    },
+    {
+      "id": "s-bass",
+      "fileName": "02-bass.wav",
+      "layerRole": "bass",
+      "sourceAssetIds": [],
+      "sourcePluginIds": [
+        "builtin-synth"
+      ],
+      "publishAsOpenStem": true,
+      "chosenLicense": "CC-BY-4.0"
+    },
+    {
+      "id": "s-harmony",
+      "fileName": "03-harmony.wav",
+      "layerRole": "harmony",
+      "sourceAssetIds": [],
+      "sourcePluginIds": [
+        "builtin-synth"
+      ],
+      "publishAsOpenStem": true,
+      "chosenLicense": "CC-BY-4.0"
+    },
+    {
+      "id": "s-melody",
+      "fileName": "04-melody.wav",
+      "layerRole": "melody",
+      "sourceAssetIds": [],
+      "sourcePluginIds": [
+        "builtin-synth"
+      ],
+      "publishAsOpenStem": true,
+      "chosenLicense": "CC-BY-4.0"
+    }
+  ]
+}

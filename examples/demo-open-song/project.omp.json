@@ -1,0 +1,243 @@
+{
+  "$schema": "https://open-music-workbench.org/schemas/project.omp.v0.1.schema.json",
+  "ompVersion": "0.1.0",
+  "id": "demo-open-song",
+  "title": "晨光序曲 (Morning Gravitation)",
+  "artist": "Open Music Studio",
+  "description": "基于自由派乐理四层架构与开放协议构建的开源示例曲目",
+  "genreTags": [
+    "J-Pop",
+    "Indie Electronic"
+  ],
+  "moodTags": [
+    "Uplifting",
+    "Bright"
+  ],
+  "bpm": 116,
+  "ppq": 960,
+  "sections": [
+    {
+      "id": "sec-intro",
+      "name": "Intro",
+      "kind": "Intro",
+      "startBar": 1,
+      "barCount": 4,
+      "keyTonic": "C",
+      "keyMode": "major",
+      "timeSignature": [
+        4,
+        4
+      ]
+    },
+    {
+      "id": "sec-chorus",
+      "name": "Chorus",
+      "kind": "Chorus",
+      "startBar": 5,
+      "barCount": 4,
+      "keyTonic": "C",
+      "keyMode": "major",
+      "timeSignature": [
+        4,
+        4
+      ]
+    }
+  ],
+  "chords": [
+    {
+      "id": "ch-1",
+      "symbol": "Fmaj7",
+      "startTick": 0,
+      "durationTicks": 3840,
+      "comment": "IVmaj7 流行顺阶暖色起点（王道进行变体）"
+    },
+    {
+      "id": "ch-2",
+      "symbol": "G7",
+      "startTick": 3840,
+      "durationTicks": 3840,
+      "comment": "V7 属七张力推进"
+    },
+    {
+      "id": "ch-3",
+      "symbol": "Em7",
+      "startTick": 7680,
+      "durationTicks": 3840,
+      "comment": "iiim7 中音和弦柔和承接"
+    },
+    {
+      "id": "ch-4",
+      "symbol": "A7",
+      "startTick": 11520,
+      "durationTicks": 3840,
+      "comment": "V7/ii 副属离调，制造向 Dm7 的强引力"
+    },
+    {
+      "id": "ch-5",
+      "symbol": "Dm7",
+      "startTick": 15360,
+      "durationTicks": 3840,
+      "comment": "iim7 下属功能稳固承接"
+    },
+    {
+      "id": "ch-6",
+      "symbol": "Fm6",
+      "startTick": 19200,
+      "durationTicks": 3840,
+      "comment": "ivm6 同主音小调借用（Modal Interchange），营造黄昏感伤色彩"
+    },
+    {
+      "id": "ch-7",
+      "symbol": "Cmaj7/G",
+      "startTick": 23040,
+      "durationTicks": 3840,
+      "comment": "Imaj7/5 转位延续低音线条"
+    },
+    {
+      "id": "ch-8",
+      "symbol": "Cmaj9",
+      "startTick": 26880,
+      "durationTicks": 3840,
+      "comment": "Imaj9 富含 9 度透明张力的主和弦收束"
+    }
+  ],
+  "layers": [
+    {
+      "id": "layer-drums",
+      "role": "drums",
+      "name": "01 - Drums & Groove",
+      "midiChannel": 10,
+      "muted": false,
+      "notes": []
+    },
+    {
+      "id": "layer-bass",
+      "role": "bass",
+      "name": "02 - Bass",
+      "midiChannel": 2,
+      "muted": false,
+      "notes": []
+    },
+    {
+      "id": "layer-harmony",
+      "role": "harmony",
+      "name": "03 - Upper Harmony",
+      "midiChannel": 3,
+      "muted": false,
+      "notes": []
+    },
+    {
+      "id": "layer-melody",
+      "role": "melody",
+      "name": "04 - Lead Melody",
+      "midiChannel": 1,
+      "muted": false,
+      "notes": [
+        {
+          "id": "n-01",
+          "midi": 76,
+          "startTick": 0,
+          "durationTicks": 1920,
+          "velocity": 96,
+          "lyric": "晨"
+        },
+        {
+          "id": "n-02",
+          "midi": 79,
+          "startTick": 1920,
+          "durationTicks": 1920,
+          "velocity": 92,
+          "lyric": "光"
+        },
+        {
+          "id": "n-03",
+          "midi": 77,
+          "startTick": 3840,
+          "durationTicks": 1920,
+          "velocity": 98,
+          "lyric": "穿"
+        },
+        {
+          "id": "n-04",
+          "midi": 74,
+          "startTick": 5760,
+          "durationTicks": 1920,
+          "velocity": 90,
+          "lyric": "越"
+        },
+        {
+          "id": "n-05",
+          "midi": 79,
+          "startTick": 7680,
+          "durationTicks": 1920,
+          "velocity": 94,
+          "lyric": "云"
+        },
+        {
+          "id": "n-06",
+          "midi": 76,
+          "startTick": 9600,
+          "durationTicks": 1920,
+          "velocity": 88,
+          "lyric": "海"
+        },
+        {
+          "id": "n-07",
+          "midi": 73,
+          "startTick": 11520,
+          "durationTicks": 2880,
+          "velocity": 102,
+          "lyric": "闪"
+        },
+        {
+          "id": "n-08",
+          "midi": 74,
+          "startTick": 15360,
+          "durationTicks": 1920,
+          "velocity": 95,
+          "lyric": "耀"
+        },
+        {
+          "id": "n-09",
+          "midi": 77,
+          "startTick": 17280,
+          "durationTicks": 1920,
+          "velocity": 92,
+          "lyric": "在"
+        },
+        {
+          "id": "n-10",
+          "midi": 80,
+          "startTick": 19200,
+          "durationTicks": 2880,
+          "velocity": 104,
+          "lyric": "天"
+        },
+        {
+          "id": "n-11",
+          "midi": 79,
+          "startTick": 23040,
+          "durationTicks": 1920,
+          "velocity": 96,
+          "lyric": "际"
+        },
+        {
+          "id": "n-12",
+          "midi": 76,
+          "startTick": 24960,
+          "durationTicks": 1920,
+          "velocity": 92,
+          "lyric": "归"
+        },
+        {
+          "id": "n-13",
+          "midi": 74,
+          "startTick": 26880,
+          "durationTicks": 3840,
+          "velocity": 94,
+          "lyric": "航"
+        }
+      ]
+    }
+  ]
+}

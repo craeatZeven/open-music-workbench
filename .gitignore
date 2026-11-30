@@ -1,0 +1,27 @@
+# Workspace & build artifacts
+node_modules/
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+.cache/
+.ffmpeg-cache/
+
+# External monitor / auto-snapshot artifacts (kept on disk, excluded from commits)
+README_v*.md
+*.note.txt
+
+# Open Music Package binary audio & DAW transient files
+*.wav
+*.flac
+**/daw/**/audiofiles/
+**/peaks/
+*.pending
+*.bak
+*.history
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db

@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-music-workbench.org/schemas/assets.lock.v0.1.schema.json",
+  "title": "Open Music Package Asset & License Lockfile (v0.1)",
+  "type": "object",
+  "required": ["$schema", "lockVersion", "chosenProjectLicenses", "assets", "plugins", "stems"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "lockVersion": { "const": "0.1.0" },
+    "chosenProjectLicenses": {
+      "type": "object",
+      "required": ["master", "composition"],
+      "properties": {
+        "master": { "type": "string" },
+        "composition": { "type": "string" },
+        "defaultStem": { "type": "string" },
+        "dawSession": { "type": "string" }
+      }
+    },
+    "dawEngine": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "isOpenSourceDaw": { "type": "boolean" },
+        "sessionPath": { "type": "string" }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "relativePath", "title", "author", "sourceUrl", "spdx", "category", "fileSha256", "modified", "licenseSnapshotAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "relativePath": { "type": "string" },
+          "title": { "type": "string" },
+          "author": { "type": "string" },
+          "sourceUrl": { "type": "string" },
+          "spdx": { "type": "string" },
+          "category": {
+            "enum": [
+              "Own-Original",
+              "Public-Open",
+              "Permissive-Attr",
+              "Copyleft-SA",
+              "GPL-Content",
+              "Non-Free-NC",
+              "Non-Free-ND",
+              "Commercial-Mix-Only",
+              "Voicebank-Custom",
+              "Unknown"
+            ]
+          },
+          "fileSha256": { "type": "string" },
+          "pcmSha256": { "type": "string" },
+          "modified": { "type": "boolean" },
+          "modificationNote": { "type": "string" },
+          "containsIdentifiableVocal": { "type": "boolean" },
+          "voicebankTerms": {
+            "type": "object",
+            "properties": {
+              "allowsCommercial": { "type": "boolean" },
+              "allowsDryStem": { "type": "boolean" },
+              "allowsAiTraining": { "type": "boolean" },
+              "snapshotText": { "type": "string" }
+            }
+          },
+          "licenseSnapshotAt": { "type": "string" },
+          "licenseSnapshotText": { "type": "string" }
+        }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "pluginKind", "spdx", "isOpenSource"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "format": { "enum": ["LV2", "VST3", "CLAP", "AU", "BuiltIn"] },
+          "identifier": { "type": "string" },
+          "version": { "type": "string" },
+          "pluginKind": { "enum": ["pure-synth-or-fx", "commercial-sample-rompler", "open-sampler"] },
+          "spdx": { "type": "string" },
+          "isOpenSource": { "type": "boolean" },
+          "sourceUrl": { "type": "string" }
+        }
+      }
+    },
+    "stems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "fileName", "layerRole", "sourceAssetIds", "sourcePluginIds", "publishAsOpenStem"],
+        "properties": {
+          "id": { "type": "string" },
+          "fileName": { "type": "string" },
+          "layerRole": { "enum": ["drums", "bass", "harmony", "melody", "vocal", "fx", "bus"] },
+          "sourceAssetIds": { "type": "array", "items": { "type": "string" } },
+          "sourcePluginIds": { "type": "array", "items": { "type": "string" } },
+          "publishAsOpenStem": { "type": "boolean" },
+          "chosenLicense": { "type": "string" }
+        }
+      }
+    }
+  }
+}
