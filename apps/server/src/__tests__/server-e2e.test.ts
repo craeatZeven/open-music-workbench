@@ -1,13 +1,15 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { listZipEntries } from "@omp/showcase-builder";
+import { createDefaultOmpProject } from "@omp/core";
+import { assertNoBundledPluginBinaries, listZipEntries } from "@omp/showcase-builder";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   computeAudioDualHashes,
   createWorkbenchServer,
   encodeStereo16BitWav,
+  initializeSongDirectoryIfNeeded,
   parseWavBuffer,
   runPhaseInversionNullTest,
 } from "../index.js";
@@ -267,6 +269,35 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
     });
     expect(showcaseRes.statusCode).toBe(200);
     expect(showcaseRes.json().opusStemCount).toBe(4);
+    expect(showcaseRes.json().reproducibleZipGenerated).toBe(true);
+
+    const masterZipRes = await appInstance.inject({
+      method: "GET",
+      url: "/showcase/downloads/demo-open-song-master-pack.zip",
+      headers: { host: "127.0.0.1:4321" },
+    });
+    expect(masterZipRes.statusCode).toBe(200);
+    const masterZipEntries = await listZipEntries(new Uint8Array(masterZipRes.rawPayload));
+    expect(masterZipEntries).toContain("master/master.wav");
+    expect(masterZipEntries).toContain("LICENSES/CC-BY-4.0.txt");
+    expect(masterZipEntries).toContain("CREDITS.md");
+
+    const reproZipRes = await appInstance.inject({
+      method: "GET",
+      url: "/showcase/downloads/demo-open-song-reproducible-source.zip",
+      headers: { host: "127.0.0.1:4321" },
+    });
+    expect(reproZipRes.statusCode).toBe(200);
+    const reproEntries = await listZipEntries(new Uint8Array(reproZipRes.rawPayload));
+    expect(reproEntries).toContain("daw/ardour-session/demo-open-song.ardour");
+    expect(reproEntries).toContain("daw/ardour-session/interchange/demo-open-song/midifiles/01-drums.mid");
+    expect(reproEntries).toContain("reproducibility-manifest.json");
+    expect(reproEntries).toContain("LICENSES/CC-BY-4.0.txt");
+    expect(reproEntries).toContain("LICENSES/CC0-1.0.txt");
+
+    // Verify REUSE LICENSES/ also persisted to song directory
+    const diskReuseCcBy = await readFile(path.join(tmpSongDir, "LICENSES", "CC-BY-4.0.txt"), "utf-8");
+    expect(diskReuseCcBy).toContain("SPDX-License-Identifier: CC-BY-4.0");
 
     const albumRes = await appInstance.inject({
       method: "GET",
@@ -275,5 +306,66 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
     });
     expect(albumRes.statusCode).toBe(200);
     expect(albumRes.body).toContain("开源音乐作品集");
+  }, 45000);
+
+  it("enforces anti-plugin-binary packaging guard and aggregates multi-song album catalog", async () => {
+    expect(() =>
+      assertNoBundledPluginBinaries(["daw/ardour-session/plugins/surge-xt.vst3/Contents/x86_64-win/Surge XT.vst3"]),
+    ).toThrow(/PLUGIN_BINARY_PROHIBITED/);
+    expect(() => assertNoBundledPluginBinaries(["assets/sfizz.dll"])).toThrow(/PLUGIN_BINARY_PROHIBITED/);
+
+    const tmpAlbumDir = await mkdtemp(path.join(os.tmpdir(), "omp-album-e2e-"));
+    try {
+      const songADir = path.join(tmpAlbumDir, "01-morning-breeze");
+      const songBDir = path.join(tmpAlbumDir, "02-midnight-neon");
+      await mkdir(songADir, { recursive: true });
+      await mkdir(songBDir, { recursive: true });
+
+      await initializeSongDirectoryIfNeeded(songADir);
+      await initializeSongDirectoryIfNeeded(songBDir);
+
+      // Customize Song B metadata so album catalog distinguishes both tracks
+      const projB = createDefaultOmpProject({
+        id: "midnight-neon",
+        title: "Midnight Neon Groove",
+        artist: "Open Studio Collective",
+        bpm: 124,
+      });
+      await writeFile(path.join(songBDir, "project.omp.json"), JSON.stringify(projB, null, 2));
+
+      const albumSrv = await createWorkbenchServer({
+        workspaceRoot,
+        songDir: songADir,
+        albumRootDir: tmpAlbumDir,
+      });
+      await albumSrv.app.ready();
+
+      const buildRes = await albumSrv.app.inject({
+        method: "POST",
+        url: "/api/showcase/build",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": albumSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify({}),
+      });
+      expect(buildRes.statusCode).toBe(200);
+      expect(buildRes.json().albumTrackCount).toBe(2);
+
+      const albumHtmlRes = await albumSrv.app.inject({
+        method: "GET",
+        url: "/showcase/album.html",
+        headers: { host: "127.0.0.1:4321" },
+      });
+      expect(albumHtmlRes.statusCode).toBe(200);
+      expect(albumHtmlRes.body).toContain("2 首曲目");
+      expect(albumHtmlRes.body).toContain("Midnight Neon Groove");
+      expect(albumHtmlRes.body).toContain("../02-midnight-neon/index.html");
+
+      await albumSrv.app.close();
+    } finally {
+      await rm(tmpAlbumDir, { recursive: true, force: true });
+    }
   }, 45000);
 });

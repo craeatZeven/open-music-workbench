@@ -28,24 +28,105 @@ export interface ShowcaseStemTrackInput {
   truePeakDbtp?: number | null;
 }
 
+export interface ReproducibleSourceFileEntry {
+  relativePath: string;
+  data: Uint8Array | string;
+}
+
 export interface ShowcaseBuildInput {
   project: OmpProject;
   lock: AssetsLock;
   bomReport: BomEvaluationReport;
   qcSummary?: ShowcaseQcSummary;
+  qcReportJson?: string;
   creditsMarkdown: string;
   licenseText?: string;
+  customLicenseTexts?: Record<string, string>;
   masterPreviewAudioFile: string;
+  masterAudioBytes?: { fileName: string; data: Uint8Array };
+  masterPcmSha256?: string;
   waveformPeaks?: number[];
   stemPreviewTracks?: ShowcaseStemTrackInput[];
   openStemFiles?: Array<{ fileName: string; data: Uint8Array }>;
+  reproducibleSourceFiles?: ReproducibleSourceFileEntry[];
   storageBaseUrl?: string;
 }
 
 export interface ShowcaseBuildArtifacts {
   indexHtml: string;
   showcaseDataJson: string;
+  masterPackageZipBytes: Uint8Array;
   openPackageZipBytes: Uint8Array;
+  reproducibleSourceZipBytes: Uint8Array | null;
+  reuseLicenseFiles: Record<string, string>;
+}
+
+export const PLUGIN_BINARY_EXTENSIONS = [
+  ".dll",
+  ".so",
+  ".dylib",
+  ".vst",
+  ".vst3",
+  ".clap",
+  ".component",
+  ".exe",
+] as const;
+
+/**
+ * Enforces PRD §2.4 & §5 compliance rule: never bundle compiled plugin binaries
+ * inside Open Music Packages or reproducible source archives (prevents GPL binary source obligations).
+ */
+export function assertNoBundledPluginBinaries(relativePaths: string[]): void {
+  for (const rawPath of relativePaths) {
+    const normalized = rawPath.replace(/\\/g, "/").toLowerCase();
+    const hit = PLUGIN_BINARY_EXTENSIONS.find(
+      (ext) => normalized.endsWith(ext) || normalized.includes(`${ext}/`),
+    );
+    if (hit) {
+      throw new Error(
+        `PLUGIN_BINARY_PROHIBITED: Refusing to bundle binary plugin/executable "${rawPath}" (${hit}). Record LV2 URI, version, and official sourceUrl in assets.lock.json instead.`,
+      );
+    }
+  }
+}
+
+const CANONICAL_REUSE_LICENSE_HEADERS: Record<string, string> = {
+  "CC0-1.0":
+    "SPDX-License-Identifier: CC0-1.0\nCreative Commons Zero v1.0 Universal\nCanonical Full Text: https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt\nSPDX Reference: https://spdx.org/licenses/CC0-1.0.html\n",
+  "CC-BY-3.0":
+    "SPDX-License-Identifier: CC-BY-3.0\nCreative Commons Attribution 3.0 Unported\nCanonical Full Text: https://creativecommons.org/licenses/by/3.0/legalcode\nSPDX Reference: https://spdx.org/licenses/CC-BY-3.0.html\n",
+  "CC-BY-4.0":
+    "SPDX-License-Identifier: CC-BY-4.0\nCreative Commons Attribution 4.0 International\nCanonical Full Text: https://creativecommons.org/licenses/by/4.0/legalcode.txt\nSPDX Reference: https://spdx.org/licenses/CC-BY-4.0.html\n",
+  "CC-BY-SA-3.0":
+    "SPDX-License-Identifier: CC-BY-SA-3.0\nCreative Commons Attribution Share Alike 3.0 Unported\nCanonical Full Text: https://creativecommons.org/licenses/by-sa/3.0/legalcode\nSPDX Reference: https://spdx.org/licenses/CC-BY-SA-3.0.html\n",
+  "CC-BY-SA-4.0":
+    "SPDX-License-Identifier: CC-BY-SA-4.0\nCreative Commons Attribution Share Alike 4.0 International\nCanonical Full Text: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt\nSPDX Reference: https://spdx.org/licenses/CC-BY-SA-4.0.html\n",
+  MIT:
+    "SPDX-License-Identifier: MIT\nMIT License\nSPDX Reference: https://spdx.org/licenses/MIT.html\n",
+  "BSD-2-Clause":
+    "SPDX-License-Identifier: BSD-2-Clause\nBSD 2-Clause \"Simplified\" License\nSPDX Reference: https://spdx.org/licenses/BSD-2-Clause.html\n",
+  "GPL-3.0-or-later":
+    "SPDX-License-Identifier: GPL-3.0-or-later\nGNU General Public License v3.0 or later\nCanonical Full Text: https://www.gnu.org/licenses/gpl-3.0.txt\n",
+  "LGPL-3.0-or-later":
+    "SPDX-License-Identifier: LGPL-3.0-or-later\nGNU Lesser General Public License v3.0 or later\nCanonical Full Text: https://www.gnu.org/licenses/lgpl-3.0.txt\n",
+};
+
+export function buildReuseLicenseTexts(
+  spdxIds: Iterable<string>,
+  customLicenseTexts?: Record<string, string>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const rawId of spdxIds) {
+    const id = rawId.trim();
+    if (!id || id === "Unknown") continue;
+    const safeName = id.replace(/[^A-Za-z0-9._+-]/g, "_");
+    result[safeName] =
+      customLicenseTexts?.[safeName] ??
+      customLicenseTexts?.[id] ??
+      CANONICAL_REUSE_LICENSE_HEADERS[id] ??
+      `SPDX-License-Identifier: ${id}\nReference: https://spdx.org/licenses/${encodeURIComponent(id)}.html\n`;
+  }
+  return result;
 }
 
 export interface AlbumTrackSummary {
@@ -85,7 +166,7 @@ export function compileAlbumShowcaseIndex(params: {
 }): string {
   const cardsHtml = params.tracks
     .map(
-      (t) => `<a class="track-card" href="${escapeHtml(t.trackHref)}">
+      (t) => `<a class="track-card" data-badge="${escapeHtml(t.opennessBadge)}" data-theory="${t.theoryAnnotatedBadge ? "1" : "0"}" href="${escapeHtml(t.trackHref)}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <div>
             <div style="font-size:18px;font-weight:700;color:#f8fafc">${escapeHtml(t.title)}</div>
@@ -111,6 +192,9 @@ export function compileAlbumShowcaseIndex(params: {
   <style>
     body { font-family: system-ui, sans-serif; background: #0b0f19; color: #f1f5f9; padding: 40px 20px; margin: 0; }
     .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .filter-btn { padding: 5px 12px; border-radius: 999px; border: 1px solid #263454; background: #131b2e; color: #cbd5e1; font-size: 12px; cursor: pointer; }
+    .filter-btn.active { border-color: #38bdf8; color: #38bdf8; background: #19233c; }
     .track-card { display: block; text-decoration: none; background: #131b2e; border: 1px solid #263454; border-radius: 14px; padding: 20px; transition: 0.15s; }
     .track-card:hover { border-color: #38bdf8; transform: translateY(-2px); }
     .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #19233c; border: 1px solid #263454; color: #38bdf8; }
@@ -118,10 +202,35 @@ export function compileAlbumShowcaseIndex(params: {
 </head>
 <body>
   <div class="wrap">
-    <h1>💿 ${escapeHtml(params.albumTitle)}</h1>
+    <h1>💿 ${escapeHtml(params.albumTitle)} (${params.tracks.length} 首曲目)</h1>
     <p style="color:#94a3b8;margin-top:-8px">${escapeHtml(params.albumSubtitle || "零数据库静态开源音乐展厅 · 支持分轨 Opus 同步 Solo/Mute 与自由派乐理解剖")}</p>
-    ${cardsHtml}
+    <div class="filter-bar" id="albumFilterBar">
+      <button class="filter-btn active" data-filter="all">全部 (${params.tracks.length})</button>
+      <button class="filter-btn" data-filter="100% Reproducible">🥇 100% Reproducible</button>
+      <button class="filter-btn" data-filter="Open Stems">🥈 Open Stems</button>
+      <button class="filter-btn" data-filter="theory">🎼 Theory Annotated</button>
+    </div>
+    <div id="albumTrackList" style="display:flex;flex-direction:column;gap:14px">
+      ${cardsHtml}
+    </div>
   </div>
+  <script>
+    const filterBtns = document.querySelectorAll('.filter-btn');
+    const trackCards = document.querySelectorAll('.track-card');
+    filterBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const mode = btn.getAttribute('data-filter');
+        trackCards.forEach(card => {
+          const badge = card.getAttribute('data-badge');
+          const theory = card.getAttribute('data-theory');
+          const show = mode === 'all' || (mode === 'theory' ? theory === '1' : badge === mode);
+          card.style.display = show ? 'block' : 'none';
+        });
+      });
+    });
+  </script>
 </body>
 </html>`;
 }
@@ -129,7 +238,8 @@ export function compileAlbumShowcaseIndex(params: {
 /**
  * Compiles a zero-database, Faircamp-inspired static Open Music Showcase page
  * featuring Multitrack Opus Solo/Mute Mixer, synchronized Liberal Music Theory anatomy view,
- * BOM transparency card, one-click TASL citation copy, and LICENSE+CREDITS+MIDI+Stems ZIP archive.
+ * BOM transparency card, one-click TASL citation copy, and standardized self-contained
+ * Master / Open Stems / 100% Reproducible Source ZIP archives with REUSE LICENSES/.
  */
 export async function compileSingleTrackShowcase(
   input: ShowcaseBuildInput,
@@ -144,19 +254,67 @@ export async function compileSingleTrackShowcase(
     }
   }
 
-  const zip = new JSZip();
-  zip.file("CREDITS.md", input.creditsMarkdown);
-  zip.file(
-    "LICENSE.txt",
+  // Enforce strict no-plugin-binary rule across all packaged files (PRD §2.4 & §5)
+  assertNoBundledPluginBinaries([
+    ...(input.openStemFiles ?? []).map((f) => `stems/${f.fileName}`),
+    ...(input.reproducibleSourceFiles ?? []).map((f) => f.relativePath),
+  ]);
+
+  const spdxSet = new Set<string>([
+    input.lock.chosenProjectLicenses.master,
+    input.lock.chosenProjectLicenses.composition,
+  ]);
+  if (input.lock.chosenProjectLicenses.defaultStem) {
+    spdxSet.add(input.lock.chosenProjectLicenses.defaultStem);
+  }
+  for (const stem of input.lock.stems) {
+    if (stem.publishAsOpenStem && stem.chosenLicense) {
+      spdxSet.add(stem.chosenLicense);
+    }
+  }
+  for (const asset of input.lock.assets) {
+    if (asset.category !== "Commercial-Mix-Only" && asset.category !== "Unknown") {
+      spdxSet.add(asset.spdx);
+    }
+  }
+  const reuseLicenseFiles = buildReuseLicenseTexts(spdxSet, input.customLicenseTexts);
+
+  const rootLicenseNotice =
     input.licenseText ||
-      `Composition License: ${input.lock.chosenProjectLicenses.composition}\nMaster Audio License: ${input.lock.chosenProjectLicenses.master}\nSee CREDITS.md for per-deliverable SPDX terms and TASL attributions.\n`,
-  );
+    `Composition License: ${input.lock.chosenProjectLicenses.composition}\nMaster Audio License: ${input.lock.chosenProjectLicenses.master}\nOpenness Badge: ${input.bomReport.opennessBadge}\nSee LICENSES/ for SPDX license texts and CREDITS.md for per-deliverable TASL attributions.\n`;
+
+  const injectCommonComplianceDocs = (targetZip: JSZip, subsetSpdx?: string[]) => {
+    targetZip.file("CREDITS.md", input.creditsMarkdown);
+    targetZip.file("LICENSE.txt", rootLicenseNotice);
+    const chosenMap = subsetSpdx
+      ? buildReuseLicenseTexts(subsetSpdx, input.customLicenseTexts)
+      : reuseLicenseFiles;
+    for (const [safeSpdx, text] of Object.entries(chosenMap)) {
+      targetZip.file(`LICENSES/${safeSpdx}.txt`, text);
+    }
+  };
+
+  // 1. Master Self-Contained Archive (master-pack.zip)
+  const masterZip = new JSZip();
+  injectCommonComplianceDocs(masterZip, [input.lock.chosenProjectLicenses.master]);
+  if (input.masterAudioBytes) {
+    masterZip.file(`master/${input.masterAudioBytes.fileName}`, input.masterAudioBytes.data);
+  }
+  const masterPackageZipBytes = await masterZip.generateAsync({
+    type: "uint8array",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+
+  // 2. Open Stems & Theory Archive (open-pack.zip)
+  const zip = new JSZip();
+  injectCommonComplianceDocs(zip);
   zip.file("project.omp.json", JSON.stringify(input.project, null, 2));
   zip.file("assets.lock.json", JSON.stringify(input.lock, null, 2));
   zip.file("handoff/arrangement.mid", midiBytes);
   zip.file("handoff/note-uuid-map.json", JSON.stringify(noteUuidMap, null, 2));
 
-  if (input.openStemFiles) {
+  if (input.openStemFiles && input.bomReport.canPublishOpenStems) {
     for (const stem of input.openStemFiles) {
       zip.file(`stems/${stem.fileName}`, stem.data);
     }
@@ -168,11 +326,66 @@ export async function compileSingleTrackShowcase(
     compressionOptions: { level: 6 },
   });
 
+  // 3. 100% Reproducible Source Archive (reproducible-source.zip)
+  const isReproducibleTier =
+    input.bomReport.opennessBadge === "100% Reproducible" ||
+    input.bomReport.opennessBadge === "Reproducible (External Voicebank Required)";
+
+  let reproducibleSourceZipBytes: Uint8Array | null = null;
+  if (isReproducibleTier) {
+    const reproZip = new JSZip();
+    injectCommonComplianceDocs(reproZip);
+    reproZip.file("project.omp.json", JSON.stringify(input.project, null, 2));
+    reproZip.file("assets.lock.json", JSON.stringify(input.lock, null, 2));
+    reproZip.file("build/bom-report.json", JSON.stringify(input.bomReport, null, 2));
+    if (input.qcReportJson) {
+      reproZip.file("build/qc-report.json", input.qcReportJson);
+    }
+    reproZip.file("handoff/arrangement.mid", midiBytes);
+    reproZip.file("handoff/note-uuid-map.json", JSON.stringify(noteUuidMap, null, 2));
+
+    for (const srcFile of input.reproducibleSourceFiles ?? []) {
+      const cleanRel = srcFile.relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+      reproZip.file(cleanRel, srcFile.data);
+    }
+
+    const reproManifest = {
+      manifestVersion: "0.1.0",
+      generatedAt: new Date().toISOString(),
+      projectId: input.project.id,
+      opennessBadge: input.bomReport.opennessBadge,
+      dawEngine: input.lock.dawEngine ?? null,
+      requiredOpenPlugins: input.lock.plugins.map((p) => ({
+        id: p.id,
+        name: p.name,
+        format: p.format,
+        version: p.version ?? null,
+        spdx: p.spdx,
+        sourceUrl: p.sourceUrl ?? null,
+        bundledBinaryIncluded: false,
+      })),
+      verificationStandard: {
+        method: "phase-inversion-null-test",
+        nullTestThresholdDb: -60,
+        masterPcmSha256: input.masterPcmSha256 ?? null,
+      },
+    };
+    reproZip.file("reproducibility-manifest.json", JSON.stringify(reproManifest, null, 2));
+
+    reproducibleSourceZipBytes = await reproZip.generateAsync({
+      type: "uint8array",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 },
+    });
+  }
+
   const basePrefix = input.storageBaseUrl
     ? input.storageBaseUrl.replace(/\/+$/, "") + "/"
     : "";
   const audioSrc = `${basePrefix}${input.masterPreviewAudioFile}`;
+  const masterZipDownloadHref = `${basePrefix}downloads/${input.project.id}-master-pack.zip`;
   const zipDownloadHref = `${basePrefix}downloads/${input.project.id}-open-pack.zip`;
+  const reproZipDownloadHref = `${basePrefix}downloads/${input.project.id}-reproducible-source.zip`;
 
   const resolvedStemTracks = (input.stemPreviewTracks ?? []).map((st) => ({
     ...st,
@@ -322,7 +535,13 @@ export async function compileSingleTrackShowcase(
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" id="copyTaslBtn">📋 复制 TASL 署名</button>
-        <a class="btn btn-download" href="${escapeHtml(zipDownloadHref)}" download>📦 下载开源分轨与 MIDI 包 (.zip)</a>
+        <a class="btn" href="${escapeHtml(masterZipDownloadHref)}" download>🎧 母带包 (.zip)</a>
+        <a class="btn btn-download" href="${escapeHtml(zipDownloadHref)}" download>📦 开源分轨与 MIDI 包 (.zip)</a>
+        ${
+          reproducibleSourceZipBytes
+            ? `<a class="btn" style="border-color:#10b981;color:#10b981" href="${escapeHtml(reproZipDownloadHref)}" download>🥇 可复现源码包 (.zip)</a>`
+            : ""
+        }
       </div>
     </section>
 
@@ -617,6 +836,9 @@ export async function compileSingleTrackShowcase(
   return {
     indexHtml,
     showcaseDataJson,
+    masterPackageZipBytes,
     openPackageZipBytes,
+    reproducibleSourceZipBytes,
+    reuseLicenseFiles,
   };
 }

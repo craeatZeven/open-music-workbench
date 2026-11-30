@@ -22,8 +22,11 @@ import {
   type OmpProject,
 } from "@omp/core";
 import {
+  assertNoBundledPluginBinaries,
   compileAlbumShowcaseIndex,
   compileSingleTrackShowcase,
+  type AlbumTrackSummary,
+  type ReproducibleSourceFileEntry,
   type ShowcaseStemTrackInput,
 } from "@omp/showcase-builder";
 import { collectArdourSessionReadOnly } from "./ardour-watcher.js";
@@ -55,6 +58,7 @@ import {
 export interface WorkbenchServerOptions {
   workspaceRoot: string;
   songDir: string;
+  albumRootDir?: string;
   sessionToken?: string;
 }
 
@@ -168,6 +172,144 @@ async function scanSongSamples(songDir: string): Promise<
     });
   }
   return results;
+}
+
+async function walkPortableArdourFiles(
+  baseDir: string,
+  relPrefix: string,
+): Promise<ReproducibleSourceFileEntry[]> {
+  const collected: ReproducibleSourceFileEntry[] = [];
+  if (!(await fileExists(baseDir))) return collected;
+  const entries = await readdir(baseDir, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (
+      entry.name.endsWith(".pending") ||
+      entry.name.endsWith(".lock") ||
+      entry.name.endsWith(".bak") ||
+      entry.name === "peaks" ||
+      entry.name === "dead" ||
+      entry.name === "export"
+    ) {
+      continue;
+    }
+    const childAbs = path.join(baseDir, entry.name);
+    const childRel = `${relPrefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      collected.push(...(await walkPortableArdourFiles(childAbs, childRel)));
+    } else if (entry.isFile()) {
+      assertNoBundledPluginBinaries([childRel]);
+      collected.push({
+        relativePath: childRel,
+        data: new Uint8Array(await readFile(childAbs)),
+      });
+    }
+  }
+  return collected;
+}
+
+async function collectReproducibleSourceFiles(
+  songDir: string,
+  lock: AssetsLock,
+): Promise<ReproducibleSourceFileEntry[]> {
+  const ardourDir = resolveSafeSubpath(songDir, "daw/ardour-session");
+  const files = await walkPortableArdourFiles(ardourDir, "daw/ardour-session");
+
+  const openCategories = new Set([
+    "Own-Original",
+    "Public-Open",
+    "Permissive-Attr",
+    "Copyleft-SA",
+  ]);
+  for (const asset of lock.assets) {
+    if (!openCategories.has(asset.category)) continue;
+    const safeAssetPath = resolveSafeSubpath(songDir, asset.relativePath);
+    if (await fileExists(safeAssetPath)) {
+      const normalizedRel = asset.relativePath.replace(/\\/g, "/");
+      assertNoBundledPluginBinaries([normalizedRel]);
+      files.push({
+        relativePath: normalizedRel,
+        data: new Uint8Array(await readFile(safeAssetPath)),
+      });
+    }
+  }
+  return files;
+}
+
+async function readCustomLicenseTexts(songDir: string): Promise<Record<string, string>> {
+  const licensesDir = resolveSafeSubpath(songDir, "LICENSES");
+  if (!(await fileExists(licensesDir))) return {};
+  const map: Record<string, string> = {};
+  const entries = await readdir(licensesDir);
+  for (const name of entries.sort()) {
+    if (!name.toLowerCase().endsWith(".txt")) continue;
+    const key = name.slice(0, -4);
+    map[key] = await readFile(path.join(licensesDir, name), "utf-8");
+  }
+  return map;
+}
+
+function resolveDefaultAlbumRoot(options: WorkbenchServerOptions): string | null {
+  if (options.albumRootDir) {
+    return path.resolve(options.albumRootDir);
+  }
+  const parentDir = path.resolve(path.dirname(options.songDir));
+  const wsRoot = path.resolve(options.workspaceRoot);
+  const rel = path.relative(wsRoot, parentDir);
+  if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+    return parentDir;
+  }
+  return null;
+}
+
+async function discoverAlbumTracks(
+  options: WorkbenchServerOptions,
+  currentTrack: AlbumTrackSummary,
+): Promise<AlbumTrackSummary[]> {
+  const albumRoot = resolveDefaultAlbumRoot(options);
+  if (!albumRoot || !(await fileExists(albumRoot))) {
+    return [currentTrack];
+  }
+
+  const resolvedCurrentSongDir = path.resolve(options.songDir);
+  const summaries: AlbumTrackSummary[] = [currentTrack];
+  const entries = await readdir(albumRoot, { withFileTypes: true });
+
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const candidateDir = path.resolve(albumRoot, entry.name);
+    if (candidateDir === resolvedCurrentSongDir) continue;
+
+    const ompPath = path.join(candidateDir, "project.omp.json");
+    const lockPath = path.join(candidateDir, "assets.lock.json");
+    if (!(await fileExists(ompPath)) || !(await fileExists(lockPath))) continue;
+
+    try {
+      const siblingProject = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+      if (summaries.some((t) => t.id === siblingProject.id)) continue;
+      const siblingLock = AssetsLockSchema.parse(JSON.parse(await readFile(lockPath, "utf-8")));
+      const siblingSamples = await scanSongSamples(candidateDir);
+      const regPaths = new Set(siblingLock.assets.map((a) => a.relativePath));
+      const unreg = siblingSamples.map((s) => s.relativePath).filter((p) => !regPaths.has(p));
+      const siblingBom = evaluateBomAndBadges(siblingProject, siblingLock, unreg);
+
+      summaries.push({
+        id: siblingProject.id,
+        title: siblingProject.title,
+        artist: siblingProject.artist,
+        bpm: siblingProject.bpm,
+        genreTags: siblingProject.genreTags,
+        opennessBadge: siblingBom.opennessBadge,
+        theoryAnnotatedBadge: siblingBom.theoryAnnotatedBadge,
+        requiresShareAlikeTag: siblingBom.requiresShareAlikeTag,
+        masterLicense: siblingLock.chosenProjectLicenses.master,
+        trackHref: `../${entry.name}/index.html`,
+      });
+    } catch {
+      // Ignore malformed sibling directory
+    }
+  }
+
+  return summaries;
 }
 
 export async function createWorkbenchServer(
@@ -647,6 +789,19 @@ export async function createWorkbenchServer(
       }
     }
 
+    const masterRawBytes = new Uint8Array(await readFile(path.join(releaseDir, "master.wav")));
+    const masterDualHash = computeAudioDualHashes(masterRawBytes);
+    const reproducibleSourceFiles = await collectReproducibleSourceFiles(options.songDir, lock);
+    const customLicenseTexts = await readCustomLicenseTexts(options.songDir);
+    const qcReportJson = JSON.stringify(qcReport, null, 2);
+
+    await atomicWriteFile(resolveSafeSubpath(options.songDir, "build/qc-report.json"), qcReportJson);
+    await atomicWriteFile(
+      resolveSafeSubpath(options.songDir, "build/bom-report.json"),
+      JSON.stringify(bomReport, null, 2),
+    );
+    await atomicWriteFile(resolveSafeSubpath(options.songDir, "build/CREDITS.md"), creditsMarkdown);
+
     const built = await compileSingleTrackShowcase({
       project,
       lock,
@@ -661,39 +816,62 @@ export async function createWorkbenchServer(
         stemFrameCountConsistent: qcReport.stemsCheck.frameCountConsistent,
         warnings: qcReport.warnings,
       },
+      qcReportJson,
       creditsMarkdown,
+      customLicenseTexts,
       masterPreviewAudioFile: masterPreviewFile,
+      masterAudioBytes: { fileName: "master.wav", data: masterRawBytes },
+      masterPcmSha256: masterDualHash.pcmSha256,
       waveformPeaks: qcReport.waveformPeaks,
       stemPreviewTracks,
       openStemFiles,
+      reproducibleSourceFiles,
       storageBaseUrl: body.storageBaseUrl,
     });
 
+    for (const [safeSpdx, licenseContent] of Object.entries(built.reuseLicenseFiles)) {
+      await atomicWriteFile(
+        resolveSafeSubpath(options.songDir, `LICENSES/${safeSpdx}.txt`),
+        licenseContent,
+      );
+    }
+
+    const currentTrackSummary: AlbumTrackSummary = {
+      id: project.id,
+      title: project.title,
+      artist: project.artist,
+      bpm: project.bpm,
+      genreTags: project.genreTags,
+      opennessBadge: bomReport.opennessBadge,
+      theoryAnnotatedBadge: bomReport.theoryAnnotatedBadge,
+      requiresShareAlikeTag: bomReport.requiresShareAlikeTag,
+      masterLicense: lock.chosenProjectLicenses.master,
+      trackHref: "index.html",
+    };
+    const albumTracks = await discoverAlbumTracks(options, currentTrackSummary);
+
     const albumHtml = compileAlbumShowcaseIndex({
       albumTitle: `${project.artist} · 开源音乐作品集`,
-      tracks: [
-        {
-          id: project.id,
-          title: project.title,
-          artist: project.artist,
-          bpm: project.bpm,
-          genreTags: project.genreTags,
-          opennessBadge: bomReport.opennessBadge,
-          theoryAnnotatedBadge: bomReport.theoryAnnotatedBadge,
-          requiresShareAlikeTag: bomReport.requiresShareAlikeTag,
-          masterLicense: lock.chosenProjectLicenses.master,
-          trackHref: "index.html",
-        },
-      ],
+      tracks: albumTracks,
     });
 
     await atomicWriteFile(path.join(distDir, "index.html"), built.indexHtml);
     await atomicWriteFile(path.join(distDir, "album.html"), albumHtml);
     await atomicWriteFile(path.join(distDir, "showcase-data.json"), built.showcaseDataJson);
     await atomicWriteFile(
+      path.join(downloadsDir, `${project.id}-master-pack.zip`),
+      built.masterPackageZipBytes,
+    );
+    await atomicWriteFile(
       path.join(downloadsDir, `${project.id}-open-pack.zip`),
       built.openPackageZipBytes,
     );
+    if (built.reproducibleSourceZipBytes) {
+      await atomicWriteFile(
+        path.join(downloadsDir, `${project.id}-reproducible-source.zip`),
+        built.reproducibleSourceZipBytes,
+      );
+    }
 
     return {
       ok: true,
@@ -702,6 +880,8 @@ export async function createWorkbenchServer(
       opennessBadge: bomReport.opennessBadge,
       qcPassed: qcReport.passed,
       opusStemCount: stemPreviewTracks.length,
+      albumTrackCount: albumTracks.length,
+      reproducibleZipGenerated: Boolean(built.reproducibleSourceZipBytes),
       zipSizeBytes: built.openPackageZipBytes.byteLength,
     };
   });
