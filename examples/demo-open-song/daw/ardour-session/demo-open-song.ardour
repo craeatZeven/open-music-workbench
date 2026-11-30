@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Session version="7003" name="demo-open-song" sample-rate="48000" end-is-free="0" id-counter="129" name-counter="1" event-counter="0" vca-counter="1">
+  <ProgramVersion created-with="Open Music Workbench 0.2.0" modified-with="Ardour 8.6-compatible"/>
+  <Sources>
+    <Source id="102" name="01-drums.mid" type="midi" flags="Writable,CanRename" channel="0" origin="01-drums.mid"/>
+    <Source id="108" name="02-bass.mid" type="midi" flags="Writable,CanRename" channel="0" origin="02-bass.mid"/>
+    <Source id="114" name="03-harmony.mid" type="midi" flags="Writable,CanRename" channel="0" origin="03-harmony.mid"/>
+    <Source id="120" name="04-melody.mid" type="midi" flags="Writable,CanRename" channel="0" origin="04-melody.mid"/>
+  </Sources>
+  <Regions/>
+  <Selection/>
+  <Locations>
+    <Location id="126" name="session" start="a0" end="a794483" flags="IsSessionRange" locked="0"/>
+    <Location id="127" name="[Intro] Intro (C major)" start="a0" end="a397241" flags="IsMark" locked="0"/>
+    <Location id="128" name="[Chorus] Chorus (C major)" start="a397241" end="a794483" flags="IsMark" locked="0"/>
+  </Locations>
+  <Bundles/>
+  <VCAManager/>
+  <Routes>
+    <Route id="100" name="Master" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader">
+      <PresentationInfo order="0" flags="MasterOut,OrderSet" color="3909633791"/>
+      <Processor id="101" name="Master Out" active="1" type="main-outs"/>
+    </Route>
+    <Route id="103" name="01 - Drums &amp; Groove" default-type="midi" strict-io="1" active="1" muted="0" soloed="0">
+      <PresentationInfo order="1" flags="MidiTrack,OrderSet" color="2105376255"/>
+      <Processor id="106" name="Sfizz" active="1" type="lv2" unique-id="http://sfztools.github.io/sfizz" count="1" custom="0"/>
+      <Diskstream playlist="01 - Drums &amp; Groove.1" id="107" name="01 - Drums &amp; Groove" speed="1"/>
+    </Route>
+    <Route id="109" name="02 - Bass" default-type="midi" strict-io="1" active="1" muted="0" soloed="0">
+      <PresentationInfo order="2" flags="MidiTrack,OrderSet" color="2105376255"/>
+      <Processor id="112" name="Surge XT" active="1" type="lv2" unique-id="https://surge-synthesizer.github.io/lv2/surge-xt" count="1" custom="0"/>
+      <Diskstream playlist="02 - Bass.1" id="113" name="02 - Bass" speed="1"/>
+    </Route>
+    <Route id="115" name="03 - Upper Harmony" default-type="midi" strict-io="1" active="1" muted="0" soloed="0">
+      <PresentationInfo order="3" flags="MidiTrack,OrderSet" color="2105376255"/>
+      <Processor id="118" name="Sfizz" active="1" type="lv2" unique-id="http://sfztools.github.io/sfizz" count="1" custom="0"/>
+      <Diskstream playlist="03 - Upper Harmony.1" id="119" name="03 - Upper Harmony" speed="1"/>
+    </Route>
+    <Route id="121" name="04 - Lead Melody" default-type="midi" strict-io="1" active="1" muted="0" soloed="0">
+      <PresentationInfo order="4" flags="MidiTrack,OrderSet" color="2105376255"/>
+      <Processor id="124" name="Surge XT" active="1" type="lv2" unique-id="https://surge-synthesizer.github.io/lv2/surge-xt" count="1" custom="0"/>
+      <Diskstream playlist="04 - Lead Melody.1" id="125" name="04 - Lead Melody" speed="1"/>
+    </Route>
+  </Routes>
+  <Playlists>
+    <Playlist id="104" name="01 - Drums &amp; Groove.1" type="midi" orig-track-id="103" shared-with-ids="" frozen="0">
+      <Region id="105" name="drums" start="0" position="0" length="794483" beat="0" length-beats="32" type="midi" source-0="102" master-source-0="102" opaque="0"/>
+    </Playlist>
+    <Playlist id="110" name="02 - Bass.1" type="midi" orig-track-id="109" shared-with-ids="" frozen="0">
+      <Region id="111" name="bass" start="0" position="0" length="794483" beat="0" length-beats="32" type="midi" source-0="108" master-source-0="108" opaque="0"/>
+    </Playlist>
+    <Playlist id="116" name="03 - Upper Harmony.1" type="midi" orig-track-id="115" shared-with-ids="" frozen="0">
+      <Region id="117" name="harmony" start="0" position="0" length="794483" beat="0" length-beats="32" type="midi" source-0="114" master-source-0="114" opaque="0"/>
+    </Playlist>
+    <Playlist id="122" name="04 - Lead Melody.1" type="midi" orig-track-id="121" shared-with-ids="" frozen="0">
+      <Region id="123" name="melody" start="0" position="0" length="794483" beat="0" length-beats="32" type="midi" source-0="120" master-source-0="120" opaque="0"/>
+    </Playlist>
+  </Playlists>
+  <UnusedPlaylists/>
+  <TempoMap superclocks-per-second="282240000">
+    <Tempos>
+      <Tempo npm="116" enpm="116" sclock="0" qn="0" bbt="1|1|0" locked-to-meter="0" continuing="0" active="1" note-type="4" beats-per-minute="116"/>
+    </Tempos>
+    <Meters>
+      <Meter sclock="0" qn="0" bbt="1|1|0" note-value="4" divisions-per-bar="4"/>
+    </Meters>
+  </TempoMap>
+</Session>

@@ -8,9 +8,9 @@
   },
   "dawEngine": {
     "name": "Ardour",
-    "version": "8.6",
+    "version": "Ardour 8.6-compatible",
     "isOpenSourceDaw": true,
-    "sessionPath": "daw/ardour-session/demo.ardour"
+    "sessionPath": "daw/ardour-session/demo-open-song.ardour"
   },
   "assets": [],
   "plugins": [
@@ -22,6 +22,26 @@
       "spdx": "MIT",
       "isOpenSource": true,
       "sourceUrl": "https://github.com/open-music-workbench"
+    },
+    {
+      "id": "ardour-plug-2",
+      "name": "Sfizz",
+      "format": "LV2",
+      "identifier": "http://sfztools.github.io/sfizz",
+      "pluginKind": "open-sampler",
+      "spdx": "BSD-2-Clause",
+      "isOpenSource": true,
+      "sourceUrl": "https://sfz.tools/sfizz/"
+    },
+    {
+      "id": "ardour-plug-3",
+      "name": "Surge XT",
+      "format": "LV2",
+      "identifier": "https://surge-synthesizer.github.io/lv2/surge-xt",
+      "pluginKind": "pure-synth-or-fx",
+      "spdx": "GPL-3.0-or-later",
+      "isOpenSource": true,
+      "sourceUrl": "https://surge-synthesizer.github.io/"
     }
   ],
   "stems": [
@@ -31,7 +51,8 @@
       "layerRole": "drums",
       "sourceAssetIds": [],
       "sourcePluginIds": [
-        "builtin-synth"
+        "builtin-synth",
+        "ardour-plug-2"
       ],
       "publishAsOpenStem": true,
       "chosenLicense": "CC-BY-4.0"
@@ -42,7 +63,8 @@
       "layerRole": "bass",
       "sourceAssetIds": [],
       "sourcePluginIds": [
-        "builtin-synth"
+        "builtin-synth",
+        "ardour-plug-3"
       ],
       "publishAsOpenStem": true,
       "chosenLicense": "CC-BY-4.0"
@@ -53,7 +75,8 @@
       "layerRole": "harmony",
       "sourceAssetIds": [],
       "sourcePluginIds": [
-        "builtin-synth"
+        "builtin-synth",
+        "ardour-plug-2"
       ],
       "publishAsOpenStem": true,
       "chosenLicense": "CC-BY-4.0"
@@ -64,7 +87,8 @@
       "layerRole": "melody",
       "sourceAssetIds": [],
       "sourcePluginIds": [
-        "builtin-synth"
+        "builtin-synth",
+        "ardour-plug-3"
       ],
       "publishAsOpenStem": true,
       "chosenLicense": "CC-BY-4.0"

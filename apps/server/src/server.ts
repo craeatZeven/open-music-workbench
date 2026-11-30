@@ -406,7 +406,8 @@ export async function createWorkbenchServer(
     return { project, theory };
   });
 
-  app.post("/api/handoff/midi", async () => {
+  app.post("/api/handoff/midi", async (req) => {
+    const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
     const rawOmp = await readFile(ompPath, "utf-8");
@@ -418,7 +419,8 @@ export async function createWorkbenchServer(
     const midiRelPath = `${revRelDir}/arrangement.mid`;
     const mapRelPath = `${revRelDir}/note-uuid-map.json`;
 
-    const { midiBytes, noteUuidMap } = exportProjectToMidi(project);
+    const drumMapTarget: DrumMapTarget = body.drumMapTarget ?? "gm-standard";
+    const { midiBytes, noteUuidMap } = exportProjectToMidi(project, { drumMapTarget });
     await atomicWriteFile(resolveSafeSubpath(options.songDir, midiRelPath), midiBytes);
     await atomicWriteFile(
       resolveSafeSubpath(options.songDir, mapRelPath),
@@ -441,7 +443,12 @@ export async function createWorkbenchServer(
       ],
     };
     await atomicWriteFile(handoffPath, JSON.stringify(updatedHandoff, null, 2));
-    return { handoff: updatedHandoff, midiRelativePath: midiRelPath, noteCount: noteUuidMap.length };
+    return {
+      handoff: updatedHandoff,
+      midiRelativePath: midiRelPath,
+      drumMapTarget,
+      noteCount: noteUuidMap.length,
+    };
   });
 
   app.post("/api/handoff/unfreeze-branch", async () => {
@@ -905,7 +912,11 @@ export async function createWorkbenchServer(
       qcSummary: {
         passed: qcReport.passed,
         integratedLufs: qcReport.masterInfo.integratedLufs,
+        maxMomentaryLufs: qcReport.masterInfo.maxMomentaryLufs,
+        maxShortTermLufs: qcReport.masterInfo.maxShortTermLufs,
         lraLu: qcReport.masterInfo.lraLu,
+        plrLu: qcReport.masterInfo.plrLu,
+        monoPhaseCorrelation: qcReport.masterInfo.monoPhaseCorrelation,
         masterTruePeakDbtp: qcReport.masterInfo.truePeakDbtp,
         previewTruePeakDbtp: qcReport.opusPreview.truePeakDbtp,
         stemAlignmentOffsetSamples: qcReport.stemsCheck.alignmentOffsetSamples,

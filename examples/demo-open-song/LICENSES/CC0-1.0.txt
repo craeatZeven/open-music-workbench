@@ -1,0 +1,4 @@
+SPDX-License-Identifier: CC0-1.0
+Creative Commons Zero v1.0 Universal
+Canonical Full Text: https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt
+SPDX Reference: https://spdx.org/licenses/CC0-1.0.html

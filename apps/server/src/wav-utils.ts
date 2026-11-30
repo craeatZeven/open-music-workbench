@@ -13,6 +13,8 @@ export interface ParsedWavInfo {
   peakLinear: number;
   peakDbfs: number;
   dcOffset: number;
+  /** Stereo L/R phase correlation in [-1, +1]; 1 for mono/in-phase, -1 for 180° inverted out-of-phase */
+  monoPhaseCorrelation: number;
   monoSumSamples: Float64Array;
   waveformPeaks: number[];
 }
@@ -108,10 +110,15 @@ export function parseWavBuffer(bytes: Uint8Array): ParsedWavInfo {
   const monoSumSamples = new Float64Array(frameCount);
   let peakLinear = 0;
   let sumForDc = 0;
+  let sumLL = 0;
+  let sumRR = 0;
+  let sumLR = 0;
   const totalSamples = frameCount * numChannels;
 
   for (let i = 0; i < frameCount; i++) {
     let frameMono = 0;
+    let ch0 = 0;
+    let ch1 = 0;
     for (let ch = 0; ch < numChannels; ch++) {
       const pos = i * blockAlign + ch * bytesPerSample;
       let val = 0;
@@ -128,16 +135,32 @@ export function parseWavBuffer(bytes: Uint8Array): ParsedWavInfo {
       } else if (bitsPerSample === 32) {
         val = dataView.getInt32(pos, true) / 2147483648;
       }
+      if (ch === 0) ch0 = val;
+      else if (ch === 1) ch1 = val;
       const abs = Math.abs(val);
       if (abs > peakLinear) peakLinear = abs;
       sumForDc += val;
       frameMono += val;
+    }
+    if (numChannels >= 2) {
+      sumLL += ch0 * ch0;
+      sumRR += ch1 * ch1;
+      sumLR += ch0 * ch1;
     }
     monoSumSamples[i] = frameMono / numChannels;
   }
 
   const peakDbfs = peakLinear > 0 ? 20 * Math.log10(peakLinear) : -120;
   const dcOffset = totalSamples > 0 ? sumForDc / totalSamples : 0;
+  let monoPhaseCorrelation = 1;
+  if (numChannels >= 2) {
+    const denom = Math.sqrt(sumLL * sumRR);
+    if (denom > 0) {
+      monoPhaseCorrelation = Number(Math.max(-1, Math.min(1, sumLR / denom)).toFixed(4));
+    } else if (sumLL > 0 || sumRR > 0) {
+      monoPhaseCorrelation = 0;
+    }
+  }
 
   const bucketCount = 120;
   const waveformPeaks: number[] = [];
@@ -165,6 +188,7 @@ export function parseWavBuffer(bytes: Uint8Array): ParsedWavInfo {
     peakLinear,
     peakDbfs,
     dcOffset,
+    monoPhaseCorrelation,
     monoSumSamples,
     waveformPeaks,
   };
@@ -306,54 +330,132 @@ export function synthesizeDemoReleaseFromProject(
 
   const midiToHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
 
-  // 1. Synthesize kick/hi-hat groove on beats
-  const beatTicks = project.ppq;
-  for (let t = 0; t < totalTicks; t += beatTicks) {
-    const startS = tickToSample(t);
-    if (startS >= frames) break;
-    const isKick = (t / beatTicks) % 2 === 0;
-    const durS = Math.min(frames - startS, Math.floor(sampleRate * 0.14));
-    for (let i = 0; i < durS; i++) {
-      const env = Math.exp((-i / sampleRate) * (isKick ? 22 : 45));
-      const freq = isKick ? 55 + 95 * Math.exp((-i / sampleRate) * 40) : 320;
-      const s = Math.sin(2 * Math.PI * freq * (i / sampleRate)) * env * (isKick ? 0.22 : 0.08);
-      drumsL[startS + i]! += s;
-      drumsR[startS + i]! += s;
+  // 1. Synthesize Drums from explicit drums layer notes (or fallback beat groove when empty)
+  const drumsNotes = project.layers.find((l) => l.role === "drums")?.notes ?? [];
+  if (drumsNotes.length > 0) {
+    for (const n of drumsNotes) {
+      const startS = tickToSample(n.startTick);
+      if (startS >= frames) continue;
+      const vel = n.velocity / 127;
+      const isKick = n.midi === 35 || n.midi === 36;
+      const isSnare = n.midi === 38 || n.midi === 40;
+      const durS = Math.min(frames - startS, Math.floor(sampleRate * (isKick ? 0.16 : isSnare ? 0.12 : 0.06)));
+      for (let i = 0; i < durS; i++) {
+        const tSec = i / sampleRate;
+        let s = 0;
+        if (isKick) {
+          const env = Math.exp(-tSec * 22);
+          const freq = 52 + 100 * Math.exp(-tSec * 40);
+          s = Math.sin(2 * Math.PI * freq * tSec) * env * 0.22 * vel;
+        } else if (isSnare) {
+          const env = Math.exp(-tSec * 28);
+          const body = Math.sin(2 * Math.PI * 195 * tSec);
+          const buzz = Math.sin(2 * Math.PI * 1470 * tSec + Math.sin(2 * Math.PI * 310 * tSec));
+          s = (0.65 * body + 0.35 * buzz) * env * 0.14 * vel;
+        } else {
+          const env = Math.exp(-tSec * 65);
+          const metallic = Math.sin(2 * Math.PI * 4200 * tSec) + 0.6 * Math.sin(2 * Math.PI * 6350 * tSec);
+          s = metallic * env * 0.05 * vel;
+        }
+        drumsL[startS + i]! += s;
+        drumsR[startS + i]! += s;
+      }
+    }
+  } else {
+    const beatTicks = project.ppq;
+    for (let t = 0; t < totalTicks; t += beatTicks) {
+      const startS = tickToSample(t);
+      if (startS >= frames) break;
+      const isKick = (t / beatTicks) % 2 === 0;
+      const durS = Math.min(frames - startS, Math.floor(sampleRate * 0.14));
+      for (let i = 0; i < durS; i++) {
+        const env = Math.exp((-i / sampleRate) * (isKick ? 22 : 45));
+        const freq = isKick ? 55 + 95 * Math.exp((-i / sampleRate) * 40) : 320;
+        const s = Math.sin(2 * Math.PI * freq * (i / sampleRate)) * env * (isKick ? 0.22 : 0.08);
+        drumsL[startS + i]! += s;
+        drumsR[startS + i]! += s;
+      }
     }
   }
 
-  // 2. Synthesize Bass & Harmony from explicit chord track
-  const rootMap: Record<string, number> = {
-    C: 48, "C#": 49, Db: 49, D: 50, "D#": 51, Eb: 51, E: 52, F: 53,
-    "F#": 54, Gb: 54, G: 55, "G#": 56, Ab: 56, A: 57, "A#": 58, Bb: 58, B: 59,
-  };
+  // 2. Synthesize Bass & Harmony from explicit layer notes (or fallback from chord track when empty)
+  const bassNotes = project.layers.find((l) => l.role === "bass")?.notes ?? [];
+  const harmonyNotes = project.layers.find((l) => l.role === "harmony")?.notes ?? [];
 
-  for (const ch of project.chords) {
-    const startS = tickToSample(ch.startTick);
-    const endS = Math.min(frames, tickToSample(ch.startTick + ch.durationTicks));
-    if (startS >= frames) continue;
-    const rootMatch = ch.symbol.match(/^[A-G][b#]?/)?.[0] ?? "C";
-    const bassMidi = (rootMap[rootMatch] ?? 48) - 12;
-    const isMinor = ch.symbol.includes("m") && !ch.symbol.includes("maj");
-    const triad = [bassMidi + 12, bassMidi + 12 + (isMinor ? 3 : 4), bassMidi + 19];
+  if (bassNotes.length > 0) {
+    for (const n of bassNotes) {
+      const startS = tickToSample(n.startTick);
+      const endS = Math.min(frames, tickToSample(n.startTick + n.durationTicks));
+      if (startS >= frames) continue;
+      const hz = midiToHz(n.midi);
+      const gain = (n.velocity / 127) * 0.2;
+      for (let i = startS; i < endS; i++) {
+        const rel = (i - startS) / sampleRate;
+        const rem = (endS - i) / sampleRate;
+        const env = Math.min(1, rel / 0.015) * Math.min(1, rem / 0.02) * Math.exp(-rel * 1.1);
+        const bVal = (Math.sin(2 * Math.PI * hz * rel) + 0.15 * Math.sin(4 * Math.PI * hz * rel)) * env * gain;
+        bassL[i]! += bVal;
+        bassR[i]! += bVal;
+      }
+    }
+  }
 
-    const bHz = midiToHz(bassMidi);
-    const cHz0 = midiToHz(triad[0]!);
-    const cHz1 = midiToHz(triad[1]!);
-    const cHz2 = midiToHz(triad[2]!);
+  if (harmonyNotes.length > 0) {
+    harmonyNotes.forEach((n, idx) => {
+      const startS = tickToSample(n.startTick);
+      const endS = Math.min(frames, tickToSample(n.startTick + n.durationTicks));
+      if (startS >= frames) return;
+      const hz = midiToHz(n.midi);
+      const gain = (n.velocity / 127) * 0.055;
+      const panL = idx % 2 === 0 ? 1.05 : 0.92;
+      const panR = idx % 2 === 0 ? 0.92 : 1.05;
+      for (let i = startS; i < endS; i++) {
+        const rel = (i - startS) / sampleRate;
+        const rem = (endS - i) / sampleRate;
+        const env = Math.min(1, rel / 0.04) * Math.min(1, rem / 0.04) * Math.exp(-rel * 0.65);
+        const val = Math.sin(2 * Math.PI * hz * rel) * env * gain;
+        harmL[i]! += val * panL;
+        harmR[i]! += val * panR;
+      }
+    });
+  }
 
-    for (let i = startS; i < endS; i++) {
-      const rel = (i - startS) / sampleRate;
-      const env = Math.min(1, rel / 0.015) * Math.exp(-rel * 1.1);
-      const bVal = Math.sin(2 * Math.PI * bHz * rel) * env * 0.2;
-      bassL[i]! += bVal;
-      bassR[i]! += bVal;
+  if (bassNotes.length === 0 || harmonyNotes.length === 0) {
+    const rootMap: Record<string, number> = {
+      C: 48, "C#": 49, Db: 49, D: 50, "D#": 51, Eb: 51, E: 52, F: 53,
+      "F#": 54, Gb: 54, G: 55, "G#": 56, Ab: 56, A: 57, "A#": 58, Bb: 58, B: 59,
+    };
 
-      const padEnv = Math.min(1, rel / 0.04) * Math.exp(-rel * 0.65);
-      const hValL = (Math.sin(2 * Math.PI * cHz0 * rel) + Math.sin(2 * Math.PI * cHz1 * rel)) * padEnv * 0.08;
-      const hValR = (Math.sin(2 * Math.PI * cHz1 * rel) + Math.sin(2 * Math.PI * cHz2 * rel)) * padEnv * 0.08;
-      harmL[i]! += hValL;
-      harmR[i]! += hValR;
+    for (const ch of project.chords) {
+      const startS = tickToSample(ch.startTick);
+      const endS = Math.min(frames, tickToSample(ch.startTick + ch.durationTicks));
+      if (startS >= frames) continue;
+      const rootMatch = ch.symbol.match(/^[A-G][b#]?/)?.[0] ?? "C";
+      const bassMidi = (rootMap[rootMatch] ?? 48) - 12;
+      const isMinor = ch.symbol.includes("m") && !ch.symbol.includes("maj");
+      const triad = [bassMidi + 12, bassMidi + 12 + (isMinor ? 3 : 4), bassMidi + 19];
+
+      const bHz = midiToHz(bassMidi);
+      const cHz0 = midiToHz(triad[0]!);
+      const cHz1 = midiToHz(triad[1]!);
+      const cHz2 = midiToHz(triad[2]!);
+
+      for (let i = startS; i < endS; i++) {
+        const rel = (i - startS) / sampleRate;
+        if (bassNotes.length === 0) {
+          const env = Math.min(1, rel / 0.015) * Math.exp(-rel * 1.1);
+          const bVal = Math.sin(2 * Math.PI * bHz * rel) * env * 0.2;
+          bassL[i]! += bVal;
+          bassR[i]! += bVal;
+        }
+        if (harmonyNotes.length === 0) {
+          const padEnv = Math.min(1, rel / 0.04) * Math.exp(-rel * 0.65);
+          const hValL = (Math.sin(2 * Math.PI * cHz0 * rel) + Math.sin(2 * Math.PI * cHz1 * rel)) * padEnv * 0.08;
+          const hValR = (Math.sin(2 * Math.PI * cHz1 * rel) + Math.sin(2 * Math.PI * cHz2 * rel)) * padEnv * 0.08;
+          harmL[i]! += hValL;
+          harmR[i]! += hValR;
+        }
+      }
     }
   }
 

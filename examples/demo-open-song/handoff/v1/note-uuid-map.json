@@ -1,5 +1,557 @@
 [
   {
+    "noteId": "dr-b1-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 0,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b1-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 960,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b1-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 2400,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b1-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 2880,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b2-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 3840,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b2-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 4800,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b2-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 6240,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b2-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 6720,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b3-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 7680,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b3-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 8640,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b3-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 10080,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b3-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 10560,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b4-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 11520,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b4-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 12480,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b4-oh",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 46,
+    "startTick": 14400,
+    "durationTicks": 960
+  },
+  {
+    "noteId": "dr-b5-cr",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 49,
+    "startTick": 15360,
+    "durationTicks": 960
+  },
+  {
+    "noteId": "dr-b5-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 15360,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b5-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 16320,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b5-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 17760,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b5-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 18240,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b6-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 19200,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b6-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 20160,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b6-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 21600,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b6-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 22080,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b7-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 23040,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b7-s1",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 24000,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b7-k2",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 25440,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b7-s3",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 40,
+    "startTick": 25920,
+    "durationTicks": 480
+  },
+  {
+    "noteId": "dr-b8-cr",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 49,
+    "startTick": 26880,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "dr-b8-k0",
+    "layerRole": "drums",
+    "midiChannel": 10,
+    "midi": 36,
+    "startTick": 26880,
+    "durationTicks": 960
+  },
+  {
+    "noteId": "bs-1a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 41,
+    "startTick": 0,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-1b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 48,
+    "startTick": 1920,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-2a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 43,
+    "startTick": 3840,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-2b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 50,
+    "startTick": 5760,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-3a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 40,
+    "startTick": 7680,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-3b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 47,
+    "startTick": 9600,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-4a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 45,
+    "startTick": 11520,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-4b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 49,
+    "startTick": 13440,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-5a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 38,
+    "startTick": 15360,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-5b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 45,
+    "startTick": 17280,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-6a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 41,
+    "startTick": 19200,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-6b",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 44,
+    "startTick": 21120,
+    "durationTicks": 1920
+  },
+  {
+    "noteId": "bs-7a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 43,
+    "startTick": 23040,
+    "durationTicks": 3840
+  },
+  {
+    "noteId": "bs-8a",
+    "layerRole": "bass",
+    "midiChannel": 2,
+    "midi": 36,
+    "startTick": 26880,
+    "durationTicks": 3840
+  },
+  {
+    "noteId": "hm-1-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 65,
+    "startTick": 0,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-1-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 69,
+    "startTick": 0,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-1-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 72,
+    "startTick": 0,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-2-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 67,
+    "startTick": 3840,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-2-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 71,
+    "startTick": 3840,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-2-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 65,
+    "startTick": 3840,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-3-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 64,
+    "startTick": 7680,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-3-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 67,
+    "startTick": 7680,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-3-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 71,
+    "startTick": 7680,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-4-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 69,
+    "startTick": 11520,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-4-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 61,
+    "startTick": 11520,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-4-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 67,
+    "startTick": 11520,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-5-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 62,
+    "startTick": 15360,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-5-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 65,
+    "startTick": 15360,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-5-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 69,
+    "startTick": 15360,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-6-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 65,
+    "startTick": 19200,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-6-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 68,
+    "startTick": 19200,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-6-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 62,
+    "startTick": 19200,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-7-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 60,
+    "startTick": 23040,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-7-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 64,
+    "startTick": 23040,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-7-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 71,
+    "startTick": 23040,
+    "durationTicks": 3720
+  },
+  {
+    "noteId": "hm-8-0",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 60,
+    "startTick": 26880,
+    "durationTicks": 3780
+  },
+  {
+    "noteId": "hm-8-1",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 64,
+    "startTick": 26880,
+    "durationTicks": 3780
+  },
+  {
+    "noteId": "hm-8-2",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 62,
+    "startTick": 26880,
+    "durationTicks": 3780
+  },
+  {
+    "noteId": "hm-8-3",
+    "layerRole": "harmony",
+    "midiChannel": 3,
+    "midi": 71,
+    "startTick": 26880,
+    "durationTicks": 3780
+  },
+  {
     "noteId": "n-01",
     "layerRole": "melody",
     "midiChannel": 1,

@@ -1,0 +1,4 @@
+SPDX-License-Identifier: CC-BY-4.0
+Creative Commons Attribution 4.0 International
+Canonical Full Text: https://creativecommons.org/licenses/by/4.0/legalcode.txt
+SPDX Reference: https://spdx.org/licenses/CC-BY-4.0.html

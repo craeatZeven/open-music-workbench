@@ -10,7 +10,11 @@ import {
 export interface ShowcaseQcSummary {
   passed: boolean;
   integratedLufs?: number | null;
+  maxMomentaryLufs?: number | null;
+  maxShortTermLufs?: number | null;
   lraLu?: number | null;
+  plrLu?: number | null;
+  monoPhaseCorrelation?: number | null;
   masterTruePeakDbtp?: number | null;
   previewTruePeakDbtp?: number | null;
   stemAlignmentOffsetSamples: number;
@@ -573,7 +577,7 @@ export async function compileSingleTrackShowcase(
           <span class="badge">母带协议：${escapeHtml(input.lock.chosenProjectLicenses.master)}</span>
           ${
             input.qcSummary
-              ? `<span class="badge">🎚️ QC：${input.qcSummary.integratedLufs != null ? `${input.qcSummary.integratedLufs.toFixed(1)} LUFS` : "PCM Verified"} · 偏移 ${input.qcSummary.stemAlignmentOffsetSamples} smp</span>`
+              ? `<span class="badge">🎚️ QC：${input.qcSummary.integratedLufs != null ? `${input.qcSummary.integratedLufs.toFixed(1)} LUFS` : "PCM Verified"}${input.qcSummary.plrLu != null ? ` · PLR ${input.qcSummary.plrLu.toFixed(1)} LU` : ""} · 偏移 ${input.qcSummary.stemAlignmentOffsetSamples} smp</span>`
               : ""
           }
         </div>

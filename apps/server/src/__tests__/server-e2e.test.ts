@@ -12,6 +12,7 @@ import {
   initializeSongDirectoryIfNeeded,
   parseWavBuffer,
   runPhaseInversionNullTest,
+  runReleaseQualityControl,
 } from "../index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -116,8 +117,12 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
     expect(qc.passed).toBe(true);
     expect(qc.stemsCheck.frameCountConsistent).toBe(true);
     expect(qc.stemsCheck.alignmentOffsetSamples).toBe(0);
+    expect(qc.masterInfo.monoPhaseCorrelation).toBeGreaterThan(0.5);
     if (qc.ffmpegUsed) {
       expect(qc.masterInfo.integratedLufs).not.toBeNull();
+      expect(qc.masterInfo.maxMomentaryLufs).not.toBeNull();
+      expect(qc.masterInfo.maxShortTermLufs).not.toBeNull();
+      expect(qc.masterInfo.plrLu).not.toBeNull();
       expect(qc.opusPreview.generated).toBe(true);
       expect(qc.opusPreview.truePeakDbtp).not.toBeNull();
     }
@@ -581,4 +586,85 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
       await rm(multiStemDir, { recursive: true, force: true });
     }
   }, 45000);
+
+  it("flags inverted stereo mono-phase cancellation in QC and remaps drum notes on /api/handoff/midi", async () => {
+    const phaseDir = await mkdtemp(path.join(os.tmpdir(), "omp-phase-e2e-"));
+    const phaseSrv = await createWorkbenchServer({
+      workspaceRoot,
+      songDir: phaseDir,
+    });
+    await phaseSrv.app.ready();
+
+    try {
+      // 1. Out-of-phase stereo signal (L = +sin, R = -sin) -> monoPhaseCorrelation === -1 -> QC warning
+      const frames = 24000;
+      const l = new Float32Array(frames);
+      const r = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const v = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25;
+        l[i] = v;
+        r[i] = -v;
+      }
+      const invertedWav = encodeStereo16BitWav(l, r, 48000);
+      expect(parseWavBuffer(invertedWav).monoPhaseCorrelation).toBe(-1);
+
+      const relDir = path.join(phaseDir, "release", "v1.0");
+      const stemsDir = path.join(relDir, "stems");
+      await rm(stemsDir, { recursive: true, force: true });
+      await mkdir(stemsDir, { recursive: true });
+      await writeFile(path.join(relDir, "master.wav"), invertedWav);
+      await writeFile(path.join(stemsDir, "01-inverted.wav"), invertedWav);
+
+      const qc = await runReleaseQualityControl({
+        workspaceRoot,
+        releaseDir: relDir,
+      });
+      expect(qc.masterInfo.monoPhaseCorrelation).toBe(-1);
+      expect(qc.warnings.some((w) => w.includes("单声道反相抵消风险"))).toBe(true);
+
+      // 2. Verify /api/handoff/midi respects explicit drumMapTarget (Kick 36 -> 35 for DrumGizmo CrocellKit)
+      const proj = createDefaultOmpProject();
+      proj.layers = proj.layers.map((layer) =>
+        layer.role === "drums"
+          ? {
+              ...layer,
+              notes: [{ id: "dr-kick-test", midi: 36, startTick: 0, durationTicks: 480, velocity: 100 }],
+            }
+          : layer,
+      );
+      const putRes = await phaseSrv.app.inject({
+        method: "PUT",
+        url: "/api/project",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": phaseSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify(proj),
+      });
+      expect(putRes.statusCode).toBe(200);
+
+      const midiRes = await phaseSrv.app.inject({
+        method: "POST",
+        url: "/api/handoff/midi",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": phaseSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify({ drumMapTarget: "drumgizmo-crocell" }),
+      });
+      expect(midiRes.statusCode).toBe(200);
+      expect(midiRes.json().drumMapTarget).toBe("drumgizmo-crocell");
+
+      const noteMap = JSON.parse(
+        await readFile(path.join(phaseDir, "handoff", "v1", "note-uuid-map.json"), "utf-8"),
+      );
+      const kickEntry = noteMap.find((e: any) => e.noteId === "dr-kick-test");
+      expect(kickEntry?.midi).toBe(35);
+    } finally {
+      await phaseSrv.app.close();
+      await rm(phaseDir, { recursive: true, force: true });
+    }
+  }, 30000);
 });

@@ -9,6 +9,7 @@ import {
   type AnalyzedNote,
   type AssetsLock,
   type BomEvaluationReport,
+  type DrumMapTarget,
   type HandoffState,
   type LayerRole,
   type LicenseCategory,
@@ -54,6 +55,7 @@ export function App() {
   const [activeLayerRole, setActiveLayerRole] = useState<LayerRole>("melody");
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>(GENRE_RECIPES[0]!.id);
   const [selectedSectionId, setSelectedSectionId] = useState<string>("sec-intro");
+  const [drumMapTarget, setDrumMapTarget] = useState<DrumMapTarget>("salamander-drumkit");
   const [activeGlossary, setActiveGlossary] = useState<TheoryGlossaryCard | null>(
     THEORY_GLOSSARY["FourLayerArchitecture"] ?? null,
   );
@@ -217,12 +219,13 @@ export function App() {
     if (!token) return;
     const res = await fetch("/api/handoff/midi", {
       method: "POST",
-      headers: { "X-OMP-Token": token },
+      headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+      body: JSON.stringify({ drumMapTarget }),
     });
     if (res.ok) {
       const data = await res.json();
       setHandoff(data.handoff);
-      setStatusMsg(`🚀 已单向增量导出至 ${data.midiRelativePath}（作曲域已冻结）`);
+      setStatusMsg(`🚀 已单向增量导出至 ${data.midiRelativePath}（鼓键位：${data.drumMapTarget}，作曲域已冻结）`);
     }
   }
 
@@ -231,11 +234,11 @@ export function App() {
     const res = await fetch("/api/handoff/ardour-seed", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OMP-Token": token },
-      body: JSON.stringify({ drumMapTarget: "salamander-drumkit" }),
+      body: JSON.stringify({ drumMapTarget }),
     });
     const data = await res.json();
     if (res.ok) {
-      setStatusMsg(`🎛️ 已生成 Ardour 8 种子会话目录：${data.sessionRelativePath}（含 4 轨 MIDI 与 Sfizz/Surge XT LV2 节点）`);
+      setStatusMsg(`🎛️ 已生成 Ardour 8 种子会话目录：${data.sessionRelativePath}（鼓键位：${drumMapTarget}，含 4 轨 MIDI 与 Sfizz/Surge XT LV2 节点）`);
     } else {
       setStatusMsg(`⚠️ 防覆盖拦截：${data.message || data.error}`);
     }
@@ -246,11 +249,11 @@ export function App() {
     const res = await fetch("/api/handoff/dawproject", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OMP-Token": token },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ drumMapTarget }),
     });
     if (res.ok) {
       const data = await res.json();
-      setStatusMsg(`📦 已导出商业 DAW 交换包 ${data.dawProjectRelativePath}（最高徽章档位：${data.eligibleBadgeCeiling}）`);
+      setStatusMsg(`📦 已导出商业 DAW 交换包 ${data.dawProjectRelativePath}（鼓键位：${drumMapTarget}，最高徽章档位：${data.eligibleBadgeCeiling}）`);
     }
   }
 
@@ -498,6 +501,16 @@ export function App() {
                   ⏹ 停止
                 </button>
               )}
+              <select
+                className="select"
+                value={drumMapTarget}
+                onChange={(e) => setDrumMapTarget(e.target.value as DrumMapTarget)}
+                title="选择导出至 DAW / MIDI 时的开源鼓组键位映射目标"
+              >
+                <option value="salamander-drumkit">鼓键位：Salamander SFZ</option>
+                <option value="drumgizmo-crocell">鼓键位：DrumGizmo Crocell</option>
+                <option value="gm-standard">鼓键位：GM 标准映射</option>
+              </select>
               <button className="btn btn-primary" onClick={() => void generateArdourSeed()} disabled={!token}>
                 🎛️ 生成 Ardour 8 种子会话
               </button>
@@ -807,6 +820,41 @@ export function App() {
                 <strong style={{ fontSize: 18 }}>{qcReport.masterInfo.truePeakDbtp ?? "-"} dBTP</strong>
                 <span style={{ fontSize: 12 }}>Opus：{qcReport.opusPreview.truePeakDbtp ?? "-"} dBTP</span>
               </div>
+              <div className="chord-box">
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>PLR & 瞬态响度峰值</span>
+                <strong style={{ fontSize: 18 }}>PLR {qcReport.masterInfo.plrLu ?? "-"} LU</strong>
+                <span style={{ fontSize: 12 }}>
+                  M-Max：{qcReport.masterInfo.maxMomentaryLufs ?? "-"} · S-Max：{qcReport.masterInfo.maxShortTermLufs ?? "-"} LUFS
+                </span>
+              </div>
+              <div className="chord-box">
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>单声道相位相关性 & DC 偏移</span>
+                <strong
+                  style={{
+                    fontSize: 18,
+                    color:
+                      (qcReport.masterInfo.monoPhaseCorrelation ?? 1) < 0 ? "var(--rose)" : "var(--emerald)",
+                  }}
+                >
+                  ρ = {qcReport.masterInfo.monoPhaseCorrelation ?? "-"}
+                </strong>
+                <span style={{ fontSize: 12 }}>DC Offset：{qcReport.masterInfo.dcOffset}</span>
+              </div>
+            </div>
+          )}
+
+          {qcReport && ((qcReport.blockers?.length ?? 0) > 0 || (qcReport.warnings?.length ?? 0) > 0) && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {(qcReport.blockers ?? []).map((b: string, idx: number) => (
+                <div key={`b-${idx}`} className="alert alert-blocker">
+                  ❌ <strong>[BLOCKER]</strong> {b}
+                </div>
+              ))}
+              {(qcReport.warnings ?? []).map((w: string, idx: number) => (
+                <div key={`w-${idx}`} className="alert">
+                  ⚠️ <strong>[WARNING]</strong> {w}
+                </div>
+              ))}
             </div>
           )}
 

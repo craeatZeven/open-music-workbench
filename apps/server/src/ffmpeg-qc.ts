@@ -20,8 +20,12 @@ export interface FfmpegStatus {
 
 export interface Ebur128Metrics {
   integratedLufs: number | null;
+  maxMomentaryLufs: number | null;
+  maxShortTermLufs: number | null;
   lraLu: number | null;
   truePeakDbtp: number | null;
+  /** Peak-to-Loudness Ratio = True Peak (dBTP) - Integrated LUFS */
+  plrLu: number | null;
 }
 
 export interface FullAudioQcReport {
@@ -38,9 +42,13 @@ export interface FullAudioQcReport {
     durationSeconds: number;
     peakDbfs: number;
     dcOffset: number;
+    monoPhaseCorrelation: number;
     integratedLufs: number | null;
+    maxMomentaryLufs: number | null;
+    maxShortTermLufs: number | null;
     lraLu: number | null;
     truePeakDbtp: number | null;
+    plrLu: number | null;
   };
   opusPreview: {
     generated: boolean;
@@ -100,18 +108,39 @@ export async function measureEbur128WithFfmpeg(
     { timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
   );
 
-  // Parse final Summary block from ffmpeg ebur128 output
+  // Parse per-frame Momentary (M) & Short-term (S) loudness peaks before Summary block
   const summaryIdx = stderr.lastIndexOf("Summary:");
+  const frameLog = summaryIdx >= 0 ? stderr.slice(0, summaryIdx) : stderr;
   const tail = summaryIdx >= 0 ? stderr.slice(summaryIdx) : stderr;
+
+  let maxM = -Infinity;
+  let maxS = -Infinity;
+  const frameRe = /\bM:\s*([-\d.]+)\s+S:\s*([-\d.]+)/g;
+  for (const m of frameLog.matchAll(frameRe)) {
+    const mv = Number(m[1]);
+    const sv = Number(m[2]);
+    if (Number.isFinite(mv) && mv > -120 && mv > maxM) maxM = mv;
+    if (Number.isFinite(sv) && sv > -120 && sv > maxS) maxS = sv;
+  }
 
   const iMatch = tail.match(/I:\s*([-\d.]+)\s*LUFS/);
   const lraMatch = tail.match(/LRA:\s*([-\d.]+)\s*LU/);
   const tpMatch = tail.match(/Peak:\s*([-\d.]+)\s*dBFS/);
 
+  const integratedLufs = iMatch ? Number(iMatch[1]) : null;
+  const truePeakDbtp = tpMatch ? Number(tpMatch[1]) : null;
+  const plrLu =
+    integratedLufs != null && truePeakDbtp != null
+      ? Number((truePeakDbtp - integratedLufs).toFixed(2))
+      : null;
+
   return {
-    integratedLufs: iMatch ? Number(iMatch[1]) : null,
+    integratedLufs,
+    maxMomentaryLufs: Number.isFinite(maxM) ? Number(maxM.toFixed(1)) : null,
+    maxShortTermLufs: Number.isFinite(maxS) ? Number(maxS.toFixed(1)) : null,
     lraLu: lraMatch ? Number(lraMatch[1]) : null,
-    truePeakDbtp: tpMatch ? Number(tpMatch[1]) : null,
+    truePeakDbtp,
+    plrLu,
   };
 }
 
@@ -152,6 +181,11 @@ export async function runReleaseQualityControl(params: {
   }
   if (Math.abs(masterWav.dcOffset) > 0.005) {
     warnings.push(`检测到母带存在明显直流偏移 (DC Offset: ${masterWav.dcOffset.toFixed(4)})，建议添加高通滤波消除。`);
+  }
+  if (masterWav.numChannels >= 2 && masterWav.monoPhaseCorrelation < 0) {
+    warnings.push(
+      `检测到母带立体声左右声道存在单声道反相抵消风险 (Mono Phase Correlation: ${masterWav.monoPhaseCorrelation.toFixed(3)} < 0)，单声道回放时可能出现明显相位抵消。`,
+    );
   }
 
   const stemsDir = path.join(params.releaseDir, "stems");
@@ -201,6 +235,11 @@ export async function runReleaseQualityControl(params: {
       silentStems.push(st.name);
       warnings.push(`分轨 "${st.name}" 峰值低于 -90 dBFS，疑似静音废轨。`);
     }
+    if (st.info.numChannels >= 2 && st.info.monoPhaseCorrelation < -0.2) {
+      warnings.push(
+        `分轨 "${st.name}" 立体声相位相关性偏低 (${st.info.monoPhaseCorrelation.toFixed(3)})，存在单声道抵消隐患。`,
+      );
+    }
   }
 
   const alignment =
@@ -218,7 +257,14 @@ export async function runReleaseQualityControl(params: {
   }
 
   const ffmpeg = await detectFfmpeg(params.workspaceRoot);
-  let masterEbu: Ebur128Metrics = { integratedLufs: null, lraLu: null, truePeakDbtp: null };
+  let masterEbu: Ebur128Metrics = {
+    integratedLufs: null,
+    maxMomentaryLufs: null,
+    maxShortTermLufs: null,
+    lraLu: null,
+    truePeakDbtp: null,
+    plrLu: null,
+  };
   let opusGenerated = false;
   let opusTp: number | null = null;
   let opusPreSkipSamples: number | null = null;
@@ -229,6 +275,11 @@ export async function runReleaseQualityControl(params: {
     if (masterEbu.truePeakDbtp != null && masterEbu.truePeakDbtp > -1.0) {
       warnings.push(
         `无损母带真峰值偏高 (${masterEbu.truePeakDbtp.toFixed(2)} dBTP > -1.0 dBTP)，存在数字过载风险。`,
+      );
+    }
+    if (masterEbu.plrLu != null && masterEbu.plrLu < 6) {
+      warnings.push(
+        `母带峰值响度比偏低 (PLR: ${masterEbu.plrLu.toFixed(1)} LU < 6 LU)，动态可能被过度限制压缩。`,
       );
     }
     if (masterEbu.integratedLufs != null) {
@@ -272,9 +323,13 @@ export async function runReleaseQualityControl(params: {
       durationSeconds: Number(masterWav.durationSeconds.toFixed(3)),
       peakDbfs: Number(masterWav.peakDbfs.toFixed(2)),
       dcOffset: Number(masterWav.dcOffset.toFixed(6)),
+      monoPhaseCorrelation: masterWav.monoPhaseCorrelation,
       integratedLufs: masterEbu.integratedLufs,
+      maxMomentaryLufs: masterEbu.maxMomentaryLufs,
+      maxShortTermLufs: masterEbu.maxShortTermLufs,
       lraLu: masterEbu.lraLu,
       truePeakDbtp: masterEbu.truePeakDbtp,
+      plrLu: masterEbu.plrLu,
     },
     opusPreview: {
       generated: opusGenerated,
