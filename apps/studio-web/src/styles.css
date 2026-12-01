@@ -203,6 +203,48 @@ body {
   transform: translateY(-1px);
 }
 
+.motion-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+  gap: 10px;
+}
+
+.motion-card {
+  background: #0d1526;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  transition: 0.15s ease;
+}
+
+.motion-card:hover {
+  border-color: var(--sky);
+  transform: translateY(-1px);
+}
+
+.motion-card.auditioning {
+  border-color: var(--emerald);
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.14), #0d1526 65%);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.24);
+}
+
+.motion-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.motion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
 .chord-box {
   background: #0f172a;
   border: 1px solid var(--border);

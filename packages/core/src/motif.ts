@@ -1,12 +1,14 @@
 import { Chord, Midi, Note } from "tonal";
-import type {
-  ChordEvent,
-  MusicalMode,
-  NoteEvent,
-  OmpProject,
-  SectionKind,
-  SectionSpec,
+import {
+  OMP_SCHEMA_URL,
+  type ChordEvent,
+  type MusicalMode,
+  type NoteEvent,
+  type OmpProject,
+  type SectionKind,
+  type SectionSpec,
 } from "./schema.js";
+import { MOTION_INSPIRATION_CARDS, applyRecipeToSection } from "./recipes.js";
 import { MODE_INTERVALS, getModeScaleChromas, isMajorFamilyMode } from "./theory.js";
 
 export type MotifContour = "ascending" | "arch" | "descending" | "floating";
@@ -530,3 +532,84 @@ export function removeProjectSection(project: OmpProject, sectionId: string): Om
     layers: project.layers.map((l) => ({ ...l, notes: shiftEvent(l.notes) })),
   };
 }
+
+/**
+ * Builds a self-contained 4-bar audition project for any Emotion/Motion Inspiration Card
+ * so beginners can instantly listen to curated examples without altering their active song.
+ */
+export function buildMotionCardAuditionProject(
+  cardId: string,
+  exampleIndex = 0,
+): OmpProject {
+  const card = MOTION_INSPIRATION_CARDS.find((c) => c.id === cardId);
+  if (!card) throw new Error(`Unknown motion card: ${cardId}`);
+  const ex = card.examples[exampleIndex % card.examples.length]!;
+
+  const skeleton: OmpProject = {
+    $schema: OMP_SCHEMA_URL,
+    ompVersion: "0.1.0",
+    id: `audition-${card.id}-${exampleIndex}`,
+    title: `${card.icon} ${card.title} (${ex.label})`,
+    artist: "Open Music Workbench Audition",
+    description: card.sceneSubtitle,
+    genreTags: [card.workspaceMode],
+    moodTags: [card.emotionLabel],
+    bpm: 96,
+    ppq: 960,
+    sections: [
+      {
+        id: "sec-audition",
+        name: card.title,
+        kind: "Instrumental",
+        startBar: 1,
+        barCount: 4,
+        keyTonic: "C",
+        keyMode: "major",
+        timeSignature: [4, 4],
+      },
+    ],
+    chords: [],
+    layers: [
+      { id: "layer-drums", role: "drums", name: "Drums", midiChannel: 10, muted: false, notes: [] },
+      { id: "layer-bass", role: "bass", name: "Bass", midiChannel: 2, muted: false, notes: [] },
+      { id: "layer-harmony", role: "harmony", name: "Harmony", midiChannel: 3, muted: false, notes: [] },
+      { id: "layer-melody", role: "melody", name: "Melody", midiChannel: 1, muted: false, notes: [] },
+    ],
+  };
+
+  const withRecipe = applyRecipeToSection(skeleton, "sec-audition", card.recipeId, {
+    applySceneMetadata: true,
+  });
+  return generateMotifInSection(withRecipe, "sec-audition", {
+    contour: ex.contour,
+    density: ex.density,
+    seed: ex.seed,
+    velocity: ex.velocity,
+  });
+}
+
+/**
+ * Applies a chosen Motion Inspiration Card's scene recipe + exact auditioned motif variation
+ * directly into the user's target section in one click.
+ */
+export function applyMotionCardToSection(
+  project: OmpProject,
+  sectionId: string,
+  cardId: string,
+  exampleIndex = 0,
+): OmpProject {
+  const card = MOTION_INSPIRATION_CARDS.find((c) => c.id === cardId);
+  if (!card) throw new Error(`Unknown motion card: ${cardId}`);
+  const ex = card.examples[exampleIndex % card.examples.length]!;
+
+  const withRecipe = applyRecipeToSection(project, sectionId, card.recipeId, {
+    applySceneMetadata: true,
+  });
+  return generateMotifInSection(withRecipe, sectionId, {
+    contour: ex.contour,
+    density: ex.density,
+    seed: ex.seed,
+    velocity: ex.velocity,
+  });
+}
+

@@ -222,6 +222,28 @@ export const GENRE_RECIPES: GenreRecipe[] = [
     grooveStyle: "piano-arpeggio",
   },
   {
+    id: "soundtrack-dungeon-phrygian",
+    name: "🕯️ 地下城潜行 / 悬疑解谜 (Phrygian)",
+    genre: "Soundtrack / Dungeon / Stealth & Tension",
+    workspaceMode: "soundtrack",
+    sceneTag: "地下城潜行 · 悬疑压迫",
+    romanTemplate: "im → bII → im → bVII",
+    description: "利用弗里吉亚调式（Phrygian）招牌的 1 → b2 小二度半音摩擦与低音持续音（Drone），一秒营造潜行紧张与暗黑解谜感。",
+    tonicRelative: true,
+    degreesSemitonesInMajor: [
+      { semitone: 0, suffix: "m", comment: "im 幽暗低频压阵" },
+      { semitone: 1, suffix: "", comment: "bII（Phrygian 标志性 b2 紧张摩擦）" },
+      { semitone: 0, suffix: "m", comment: "im 回落屏息" },
+      { semitone: 10, suffix: "m", comment: "bviim 阴影潜行过渡" },
+    ],
+    recommendedTonic: "E",
+    recommendedMode: "phrygian",
+    recommendedTimeSignature: [4, 4],
+    recommendedBpm: 84,
+    muteDrumsByDefault: false,
+    grooveStyle: "orchestral-pulse",
+  },
+  {
     id: "cinematic-sdm",
     name: "🌅 黄昏借用收束 (Imaj7→I7→IVmaj7→ivm6)",
     genre: "BGM / Ballad / Game Soundtrack",
@@ -284,6 +306,230 @@ export const GENRE_RECIPES: GenreRecipe[] = [
       { semitone: 7, suffix: "7", comment: "V7 推向下一循环顶点" },
     ],
     grooveStyle: "edm-four-floor",
+  },
+];
+
+export interface MotionInspirationExample {
+  label: string;
+  contour: "ascending" | "arch" | "descending" | "floating";
+  density: "sparse" | "lyrical" | "flowing";
+  seed: number;
+  velocity: number;
+}
+
+export interface MotionInspirationCard {
+  id: string;
+  workspaceMode: Exclude<GenreWorkspaceMode, "all">;
+  icon: string;
+  title: string;
+  sceneSubtitle: string;
+  emotionLabel: string;
+  motionLabel: string;
+  recipeId: string;
+  recommendedReverb: number;
+  soundPalette: "soundtrack-warm" | "modern-synth";
+  accentColor: string;
+  examples: MotionInspirationExample[];
+}
+
+export const MOTION_INSPIRATION_CARDS: MotionInspirationCard[] = [
+  {
+    id: "motion-village-healing",
+    workspaceMode: "soundtrack",
+    icon: "🏡",
+    title: "暖阳新手村 / 日常界面",
+    sceneSubtitle: "治愈系小镇 · 钢琴流水琶音 · 无鼓留白",
+    emotionLabel: "治愈 · 松弛 · 亲切",
+    motionLabel: "⌒ 拱形轻摇",
+    recipeId: "soundtrack-healing-piano",
+    recommendedReverb: 0.38,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#10b981",
+    examples: [
+      { label: "例1：晨光问候主题", contour: "arch", density: "lyrical", seed: 11, velocity: 82 },
+      { label: "例2：小镇散步轻快句", contour: "ascending", density: "flowing", seed: 23, velocity: 86 },
+      { label: "例3：午后窗边慢呼吸", contour: "floating", density: "sparse", seed: 37, velocity: 72 },
+    ],
+  },
+  {
+    id: "motion-mist-forest",
+    workspaceMode: "soundtrack",
+    icon: "🌲",
+    title: "迷雾森林 / 野外探索",
+    sceneSubtitle: "Dorian 神秘微光 · 探索脉动",
+    emotionLabel: "神秘 · 好奇 · 微光",
+    motionLabel: "〰 悬停盘旋",
+    recipeId: "soundtrack-fantasy-dorian",
+    recommendedReverb: 0.44,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#38bdf8",
+    examples: [
+      { label: "例1：林间试探动机", contour: "floating", density: "lyrical", seed: 14, velocity: 84 },
+      { label: "例2：发现遗迹上扬", contour: "ascending", density: "flowing", seed: 29, velocity: 90 },
+      { label: "例3：古树深处回声", contour: "arch", density: "sparse", seed: 41, velocity: 76 },
+    ],
+  },
+  {
+    id: "motion-starlight-scifi",
+    workspaceMode: "soundtrack",
+    icon: "🌌",
+    title: "星空遗迹 / 科幻深海",
+    sceneSubtitle: "Lydian 梦幻光晕 · 失重长铺底",
+    emotionLabel: "宏大孤独 · 梦幻失重",
+    motionLabel: "☁️ 慢速漂浮",
+    recipeId: "soundtrack-ambient-scifi",
+    recommendedReverb: 0.56,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#a855f7",
+    examples: [
+      { label: "例1：星海漂浮长音", contour: "floating", density: "sparse", seed: 7, velocity: 74 },
+      { label: "例2：引力升空微光", contour: "ascending", density: "lyrical", seed: 19, velocity: 78 },
+      { label: "例3：远古信号呼吸", contour: "arch", density: "sparse", seed: 53, velocity: 70 },
+    ],
+  },
+  {
+    id: "motion-ruins-waltz",
+    workspaceMode: "soundtrack",
+    icon: "🌧️",
+    title: "废墟回忆 / 角色离别",
+    sceneSubtitle: "3/4 拍孤独华尔兹 · 电影级独奏",
+    emotionLabel: "怀旧 · 克制忧伤",
+    motionLabel: "↘ 叹息下行",
+    recipeId: "soundtrack-waltz-memories",
+    recommendedReverb: 0.48,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#60a5fa",
+    examples: [
+      { label: "例1：雨夜叹息独白", contour: "descending", density: "lyrical", seed: 13, velocity: 78 },
+      { label: "例2：旋转八音盒回忆", contour: "arch", density: "flowing", seed: 31, velocity: 82 },
+      { label: "例3：寂静余温尾韵", contour: "descending", density: "sparse", seed: 47, velocity: 68 },
+    ],
+  },
+  {
+    id: "motion-epic-boss",
+    workspaceMode: "soundtrack",
+    icon: "⚔️",
+    title: "宿命 Boss 战 / 攻城高潮",
+    sceneSubtitle: "6/8 史诗行进 · 定音鼓脉冲",
+    emotionLabel: "史诗 · 压迫 · 燃",
+    motionLabel: "⚡ 急促冲击爆发",
+    recipeId: "soundtrack-epic-orchestra",
+    recommendedReverb: 0.42,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#f43f5e",
+    examples: [
+      { label: "例1：号角冲锋动机", contour: "ascending", density: "flowing", seed: 5, velocity: 106 },
+      { label: "例2：宿命对峙拱形", contour: "arch", density: "lyrical", seed: 21, velocity: 102 },
+      { label: "例3：重压回旋逼近", contour: "descending", density: "flowing", seed: 39, velocity: 108 },
+    ],
+  },
+  {
+    id: "motion-eastern-bamboo",
+    workspaceMode: "soundtrack",
+    icon: "⛩️",
+    title: "东方古镇 / 仙侠山水",
+    sceneSubtitle: "五声音阶 · 流水拨弦 · 零刺耳半音",
+    emotionLabel: "清雅 · 飘逸 · 留白",
+    motionLabel: "↗ 跳进后滑落",
+    recipeId: "soundtrack-eastern-pentatonic",
+    recommendedReverb: 0.46,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#f59e0b",
+    examples: [
+      { label: "例1：竹林清风主题", contour: "arch", density: "lyrical", seed: 9, velocity: 82 },
+      { label: "例2：轻舟流水行板", contour: "ascending", density: "flowing", seed: 27, velocity: 86 },
+      { label: "例3：孤山远眺留白", contour: "descending", density: "sparse", seed: 43, velocity: 74 },
+    ],
+  },
+  {
+    id: "motion-dungeon-stealth",
+    workspaceMode: "soundtrack",
+    icon: "🕯️",
+    title: "地下城潜行 / 悬疑解谜",
+    sceneSubtitle: "Phrygian b2 暗黑摩擦 · 低频压迫",
+    emotionLabel: "紧张 · 屏息 · 诡秘",
+    motionLabel: "🔒 窄音程试探",
+    recipeId: "soundtrack-dungeon-phrygian",
+    recommendedReverb: 0.5,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#fb7185",
+    examples: [
+      { label: "例1：暗道脚步试探", contour: "floating", density: "sparse", seed: 17, velocity: 80 },
+      { label: "例2：机关逼近紧缩", contour: "descending", density: "flowing", seed: 33, velocity: 88 },
+      { label: "例3：迷宫阴影低语", contour: "floating", density: "lyrical", seed: 51, velocity: 76 },
+    ],
+  },
+  {
+    id: "motion-ending-sunset",
+    workspaceMode: "soundtrack",
+    icon: "🌅",
+    title: "通关结局 / 旅途归来",
+    sceneSubtitle: "大调铺展 · ivm6 黄昏借用余韵",
+    emotionLabel: "释怀 · 温暖 · 不舍",
+    motionLabel: "↗ 宽阔上行收束",
+    recipeId: "cinematic-sdm",
+    recommendedReverb: 0.45,
+    soundPalette: "soundtrack-warm",
+    accentColor: "#fb923c",
+    examples: [
+      { label: "例1：夕阳归途主题", contour: "ascending", density: "lyrical", seed: 12, velocity: 88 },
+      { label: "例2：字幕滚动舒展", contour: "arch", density: "sparse", seed: 26, velocity: 80 },
+      { label: "例3：终章微笑告别", contour: "descending", density: "lyrical", seed: 44, velocity: 84 },
+    ],
+  },
+  {
+    id: "motion-jpop-youth",
+    workspaceMode: "pop-acg",
+    icon: "🎤",
+    title: "青春动画 OP / 王道副歌",
+    sceneSubtitle: "IV→V→iii→vi 王道推进 · 明亮抓耳",
+    emotionLabel: "元气 · 憧憬 · 疾走感",
+    motionLabel: "↗ 上行记忆 Hook",
+    recipeId: "jpop-royal-road",
+    recommendedReverb: 0.16,
+    soundPalette: "modern-synth",
+    accentColor: "#38bdf8",
+    examples: [
+      { label: "例1：王道副歌 Hook", contour: "ascending", density: "flowing", seed: 15, velocity: 96 },
+      { label: "例2：校园晴空主歌", contour: "arch", density: "lyrical", seed: 28, velocity: 90 },
+      { label: "例3：奔跑尾句抬升", contour: "ascending", density: "lyrical", seed: 42, velocity: 94 },
+    ],
+  },
+  {
+    id: "motion-citypop-night",
+    workspaceMode: "electronic-lofi",
+    icon: "🌃",
+    title: "都会霓虹 / Lo-fi 夜晚",
+    sceneSubtitle: "丸之内双副属循环 · 慵懒摇摆",
+    emotionLabel: "都会 · 慵懒 · 微醺",
+    motionLabel: "〰 切分律动盘旋",
+    recipeId: "marunouchi-urban",
+    recommendedReverb: 0.22,
+    soundPalette: "modern-synth",
+    accentColor: "#c084fc",
+    examples: [
+      { label: "例1：夜车霓虹动机", contour: "floating", density: "lyrical", seed: 18, velocity: 88 },
+      { label: "例2：微醺都会滑步", contour: "descending", density: "flowing", seed: 34, velocity: 92 },
+      { label: "例3：咖啡馆轻呼吸", contour: "arch", density: "sparse", seed: 49, velocity: 82 },
+    ],
+  },
+  {
+    id: "motion-synthwave-drive",
+    workspaceMode: "electronic-lofi",
+    icon: "⚡",
+    title: "赛博疾驰 / 电子圣歌",
+    sceneSubtitle: "四拍底鼓 · 反拍贝斯 · 能量抬升",
+    emotionLabel: "高能 · 未来感 · 推进",
+    motionLabel: "⚡ 脉冲爬升",
+    recipeId: "edm-anthem",
+    recommendedReverb: 0.2,
+    soundPalette: "modern-synth",
+    accentColor: "#22d3ee",
+    examples: [
+      { label: "例1：霓虹高速主音", contour: "ascending", density: "flowing", seed: 10, velocity: 102 },
+      { label: "例2：赛博脉冲旋律", contour: "arch", density: "flowing", seed: 24, velocity: 98 },
+      { label: "例3：星际巡航长音", contour: "floating", density: "lyrical", seed: 38, velocity: 92 },
+    ],
   },
 ];
 

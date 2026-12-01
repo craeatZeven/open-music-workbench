@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   GENRE_RECIPES,
+  MOTION_INSPIRATION_CARDS,
   THEORY_GLOSSARY,
   addProjectSection,
   analyzeProjectTheory,
+  applyMotionCardToSection,
   applyRecipeToSection,
+  buildMotionCardAuditionProject,
   createDefaultOmpProject,
   developSectionArrangement,
   evaluateBomAndBadges,
@@ -24,6 +27,7 @@ import {
   type LicenseCategory,
   type MotifContour,
   type MotifDensity,
+  type MotionInspirationCard,
   type MusicalMode,
   type OmpProject,
   type SectionDevelopmentAction,
@@ -115,6 +119,9 @@ export function App() {
   const [motifSeed, setMotifSeed] = useState<number>(1);
   const [pressedKey, setPressedKey] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<OmpProject[]>([]);
+  const [auditioningCardId, setAuditioningCardId] = useState<string | null>(null);
+  const [cardExampleIdxMap, setCardExampleIdxMap] = useState<Record<string, number>>({});
+  const [showMotionWall, setShowMotionWall] = useState<boolean>(true);
 
   const [activeGlossary, setActiveGlossary] = useState<TheoryGlossaryCard | null>(
     THEORY_GLOSSARY["FourLayerArchitecture"] ?? null,
@@ -172,6 +179,13 @@ export function App() {
       workspaceMode === "all"
         ? GENRE_RECIPES
         : GENRE_RECIPES.filter((r) => r.workspaceMode === workspaceMode),
+    [workspaceMode],
+  );
+  const filteredMotionCards = useMemo(
+    () =>
+      workspaceMode === "all"
+        ? MOTION_INSPIRATION_CARDS
+        : MOTION_INSPIRATION_CARDS.filter((c) => c.workspaceMode === workspaceMode),
     [workspaceMode],
   );
 
@@ -286,6 +300,7 @@ export function App() {
   }
 
   function startPlayback(mode: "full" | "section-loop" | "full-loop", targetProj = project) {
+    setAuditioningCardId(null);
     const bounds = getAllSectionTickBounds(targetProj);
     const curSecBounds = bounds.find((b) => b.section.id === selectedSectionId) ?? bounds[0]!;
     setIsPlaying(true);
@@ -313,8 +328,59 @@ export function App() {
   function stopPlayback() {
     stopWebPreview();
     setIsPlaying(false);
+    setAuditioningCardId(null);
     setPlayModeLabel("");
     setPlayTick(0);
+  }
+
+  function auditionMotionCard(card: MotionInspirationCard, explicitExampleIdx?: number) {
+    const idx = explicitExampleIdx ?? (cardExampleIdxMap[card.id] ?? 0);
+    if (auditioningCardId === card.id && explicitExampleIdx === undefined && isPlaying) {
+      stopPlayback();
+      return;
+    }
+    const ex = card.examples[idx % card.examples.length]!;
+    const previewProj = buildMotionCardAuditionProject(card.id, idx);
+    setAuditioningCardId(card.id);
+    setIsPlaying(true);
+    setPlayModeLabel(`试听灵感：${card.icon} ${card.title} · ${ex.label}`);
+    setStatusMsg(
+      `🎧 正在试听「${card.icon} ${card.title}」— ${ex.label}（不修改你当前工程；满意可直接点「✨ 设为本段起点」）`,
+    );
+    playProjectWebPreview(previewProj, {
+      loop: true,
+      soundPalette: card.soundPalette,
+      reverbMix: card.recommendedReverb,
+      onEnded: () => {
+        setIsPlaying(false);
+        setAuditioningCardId(null);
+        setPlayModeLabel("");
+      },
+    });
+  }
+
+  function cycleAndAuditionMotionCard(card: MotionInspirationCard) {
+    const nextIdx = ((cardExampleIdxMap[card.id] ?? 0) + 1) % card.examples.length;
+    setCardExampleIdxMap((prev) => ({ ...prev, [card.id]: nextIdx }));
+    auditionMotionCard(card, nextIdx);
+  }
+
+  function applyMotionCard(card: MotionInspirationCard) {
+    if (handoff.compositionFrozen) return;
+    const idx = cardExampleIdxMap[card.id] ?? 0;
+    const ex = card.examples[idx % card.examples.length]!;
+    const updated = applyMotionCardToSection(project, activeBounds.section.id, card.id, idx);
+    setSoundPalette(card.soundPalette);
+    setReverbMix(card.recommendedReverb);
+    setSelectedRecipeId(card.recipeId);
+    setMotifContour(ex.contour);
+    setMotifDensity(ex.density);
+    setActiveLayerRole("melody");
+    void saveProjectToDisk(updated);
+    setStatusMsg(
+      `✨ 已将「${card.icon} ${card.title} (${ex.label})」写入段落「${activeBounds.section.name}」并同步调式/拍号/混响`,
+    );
+    startPlayback("section-loop", updated);
   }
 
   function handleApplyRecipe() {
@@ -792,7 +858,85 @@ export function App() {
             </div>
           </div>
 
-          {/* 2. Section Narrative Strip + Mode / Time Signature Editor */}
+          {/* 2. Visual Emotion & Motion Inspiration Card Wall (Audition Examples First!) */}
+          <div style={{ background: "#0b1120", border: "1px solid #243854", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <div>
+                <strong style={{ fontSize: 14 }}>🎮 情绪 × 旋律动态灵感卡片墙（Motion Cards · 点卡片直接听例子）</strong>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                  没灵感时先挑画面感：每张卡内置 3 版范例，点「▶ 试听例子」或「🎲 换个例子」即时试听（绝不覆盖当前工程），听中意了再一键「✨ 设为本段起点」。
+                </div>
+              </div>
+              <button
+                className="btn"
+                style={{ fontSize: 12, padding: "5px 10px" }}
+                onClick={() => setShowMotionWall((v) => !v)}
+              >
+                {showMotionWall ? "收起卡片墙" : `展开卡片墙 (${filteredMotionCards.length} 张)`}
+              </button>
+            </div>
+
+            {showMotionWall && (
+              <div className="motion-wall">
+                {filteredMotionCards.map((card) => {
+                  const exIdx = cardExampleIdxMap[card.id] ?? 0;
+                  const ex = card.examples[exIdx % card.examples.length]!;
+                  const isAuditioning = auditioningCardId === card.id && isPlaying;
+                  return (
+                    <div
+                      key={card.id}
+                      className={`motion-card ${isAuditioning ? "auditioning" : ""}`}
+                      style={{ borderTop: `3px solid ${card.accentColor}` }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 14, fontWeight: 700, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                          <span>{card.icon} {card.title}</span>
+                          {isAuditioning && <span style={{ fontSize: 11, color: "var(--emerald)" }}>● 试听中</span>}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                          {card.sceneSubtitle}
+                        </div>
+                        <div className="motion-tags" style={{ marginTop: 6 }}>
+                          <span className="pill" style={{ color: card.accentColor }}>{card.emotionLabel}</span>
+                          <span className="pill">{card.motionLabel}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: "#cbd5e1", marginTop: 6 }}>
+                          当前范例 ({exIdx + 1}/{card.examples.length})：<strong>{ex.label}</strong>
+                        </div>
+                      </div>
+                      <div className="motion-actions">
+                        <button
+                          className={`btn ${isAuditioning ? "" : "btn-emerald"}`}
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={() => auditionMotionCard(card)}
+                        >
+                          {isAuditioning ? "⏹ 停止" : "▶ 试听例子"}
+                        </button>
+                        <button
+                          className="btn"
+                          style={{ padding: "5px 9px", fontSize: 12 }}
+                          onClick={() => cycleAndAuditionMotionCard(card)}
+                          title="切换到同场景的下一版旋律动机例子并立即试听"
+                        >
+                          🎲 换个例子
+                        </button>
+                        <button
+                          className="btn btn-primary"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          disabled={handoff.compositionFrozen}
+                          onClick={() => applyMotionCard(card)}
+                        >
+                          ✨ 设为本段起点
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Section Narrative Strip + Mode / Time Signature Editor */}
           <div style={{ background: "#0b1120", border: "1px solid var(--border)", borderRadius: 12, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
             <div className="section-strip">
               <span style={{ fontSize: 12, color: "var(--muted)", fontWeight: 600 }}>📖 曲式段落（点击切换编辑与循环区间）：</span>

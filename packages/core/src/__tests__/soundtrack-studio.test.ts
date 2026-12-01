@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   GENRE_RECIPES,
+  MOTION_INSPIRATION_CARDS,
   addProjectSection,
   analyzeProjectTheory,
+  applyMotionCardToSection,
   applyRecipeToSection,
+  buildMotionCardAuditionProject,
   createDefaultOmpProject,
   developSectionArrangement,
   generateMotifInSection,
@@ -127,5 +130,32 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     const removed = removeProjectSection(edited, added.newSectionId);
     expect(removed.sections).toHaveLength(2);
     expect(removed.chords.length).toBe(8);
+  });
+
+  it("auditions and applies all 8 Game Soundtrack + 3 Multi-Genre Motion Cards cleanly", () => {
+    const soundtrackCards = MOTION_INSPIRATION_CARDS.filter((c) => c.workspaceMode === "soundtrack");
+    expect(soundtrackCards).toHaveLength(8);
+    expect(MOTION_INSPIRATION_CARDS.length).toBe(11);
+
+    for (const card of MOTION_INSPIRATION_CARDS) {
+      const ex0 = buildMotionCardAuditionProject(card.id, 0);
+      const ex1 = buildMotionCardAuditionProject(card.id, 1);
+      expect(ex0.chords.length).toBe(4);
+      const mel0 = ex0.layers.find((l) => l.role === "melody")!.notes;
+      const mel1 = ex1.layers.find((l) => l.role === "melody")!.notes;
+      expect(mel0.length).toBeGreaterThanOrEqual(4);
+      expect(mel1.length).toBeGreaterThanOrEqual(4);
+      // Distinct example variations should differ in pitch or timing
+      const sig0 = mel0.map((n) => `${n.startTick}:${n.midi}`).join(",");
+      const sig1 = mel1.map((n) => `${n.startTick}:${n.midi}`).join(",");
+      expect(sig0).not.toBe(sig1);
+    }
+
+    // Verify Phrygian Dungeon card applies E phrygian and preserves second section
+    const base = createDefaultOmpProject();
+    const applied = applyMotionCardToSection(base, "sec-intro", "motion-dungeon-stealth", 0);
+    expect(applied.sections[0]?.keyTonic).toBe("E");
+    expect(applied.sections[0]?.keyMode).toBe("phrygian");
+    expect(applied.chords[1]?.symbol).toBe("F"); // bII characteristic Phrygian chord
   });
 });
