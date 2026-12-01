@@ -924,7 +924,7 @@ export function App() {
     (c) => c.startTick >= activeBounds.startTick && c.startTick < activeBounds.endTick,
   );
   const layerMeta = workspaceMode === "soundtrack" ? SOUNDTRACK_LAYER_META : GENERAL_LAYER_META;
-  const gridColTemplate = `74px repeat(${totalSectionSteps}, minmax(${gridSubdivision === 16 ? 22 : gridSubdivision === 8 ? 28 : 44}px, 1fr))`;
+  const gridColTemplate = `74px repeat(${totalSectionSteps}, minmax(${gridSubdivision === 16 ? 18 : gridSubdivision === 8 ? 22 : 40}px, 1fr))`;
   const collapsedRoles = DISPLAY_LAYER_ORDER.filter((r) => r !== activeLayerRole);
   const liveSeconds = (playTick / project.ppq) * (60 / project.bpm);
   const playheadPctInSection =
@@ -1848,12 +1848,12 @@ export function App() {
                 {/* Live Theory & Arrangement Diagnostics */}
                 {agentDiagnostics.map((d) => (
                   <div key={d.id} className={`diag-card ${d.severity === "fix" ? "fix" : ""}`}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <strong style={{ color: d.severity === "fix" ? "#fbbf24" : "#e2e8f0" }}>
                         {d.severity === "fix" ? "🩺 " : "💡 "}
                         {d.title}
                       </strong>
-                      <span className="pill" style={{ fontSize: 10 }}>{d.badge}</span>
+                      <span className="pill" style={{ fontSize: 10, whiteSpace: "nowrap", flexShrink: 0 }}>{d.badge}</span>
                     </div>
                     <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>{d.detail}</div>
                     <button

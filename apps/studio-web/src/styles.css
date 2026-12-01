@@ -506,20 +506,25 @@ body {
 /* Expanded Piano Roll with realistic keys */
 .roll-scroll {
   overflow-x: auto;
+  overflow-y: auto;
+  max-height: 378px;
   background: #07090d;
   position: relative;
 }
 
 .roll-header-row {
   display: grid;
-  height: 24px;
+  height: 22px;
   background: #0d111a;
   border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 4;
 }
 
 .roll-row {
   display: grid;
-  height: 24px;
+  height: 20px;
   border-bottom: 1px solid #121723;
 }
 
@@ -746,9 +751,9 @@ body {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   overflow-y: auto;
-  max-height: 540px;
+  max-height: 455px;
 }
 
 .diag-card {
