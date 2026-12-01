@@ -10,11 +10,15 @@ import {
   createDefaultOmpProject,
   decodeProjectFromShareToken,
   developSectionArrangement,
+  diagnoseProjectForAgent,
   encodeProjectToShareToken,
+  fixAvoidNotesInSection,
   generateMotifInSection,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
   removeProjectSection,
+  runAgentDiagnosticAction,
+  runMusicAgentPrompt,
   updateProjectSection,
 } from "../index.js";
 
@@ -176,5 +180,43 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     expect(restored?.sections[0]?.keyMode).toBe("lydian");
     expect(restored?.layers[3]?.notes.length).toBe(project.layers[3]?.notes.length);
     expect(await decodeProjectFromShareToken("#omp=gz:invalid!!!")).toBeNull();
+  });
+
+  it("diagnoses avoid-notes and executes natural-language 3-act soundtrack director prompts via Music Agent", () => {
+    // 1. Insert a deliberate avoid-note (F5 = MIDI 77 over Cmaj7) and verify Agent detects & fixes it
+    const base = createDefaultOmpProject();
+    base.chords[0] = { id: "ch-c", symbol: "Cmaj7", startTick: 0, durationTicks: 3840 };
+    base.layers = base.layers.map((l) =>
+      l.role === "melody"
+        ? { ...l, notes: [{ id: "avoid-1", midi: 77, startTick: 0, durationTicks: 960, velocity: 90 }] }
+        : l,
+    );
+
+    const diags = diagnoseProjectForAgent(base, "sec-intro");
+    expect(diags.some((d) => d.actionId === "fix-avoid-notes")).toBe(true);
+
+    const fixed = fixAvoidNotesInSection(base, "sec-intro");
+    expect(fixed.fixedCount).toBe(1);
+    expect(fixed.project.layers.find((l) => l.role === "melody")!.notes[0]!.midi).toBe(76); // E5!
+
+    // 2. Run 3-act Scene Director prompt ("深夜废弃教堂三段式配乐")
+    const directed = runMusicAgentPrompt(
+      base,
+      "sec-intro",
+      "帮我写一段深夜废弃教堂的 3 段式配乐，前面安静，最后推进高潮",
+      5,
+    );
+    expect(directed.project.sections).toHaveLength(3);
+    expect(directed.project.sections[0]?.keyMode).toBe("phrygian");
+    expect(directed.recommendedPalette).toBe("warm-strings");
+    expect(directed.project.layers.find((l) => l.role === "melody")!.notes.length).toBeGreaterThanOrEqual(12);
+
+    // 3. Run 1-click diagnostic action (inject modal interchange)
+    const cleanMajor = createDefaultOmpProject();
+    cleanMajor.chords = cleanMajor.chords.map((c, idx) =>
+      idx === 5 ? { ...c, symbol: "Fmaj7" } : c,
+    );
+    const withMi = runAgentDiagnosticAction(cleanMajor, "sec-intro", "inject-modal-interchange");
+    expect(withMi.appliedSummary).toContain("Fm6");
   });
 });

@@ -151,3 +151,88 @@ entries:
     allowsOpenStems: true
     allowsReproducibleTier: true
     requiresShareAlike: false
+
+  - id: "virtual-playing-orchestra"
+    name: "Virtual Playing Orchestra (VPO)"
+    kind: "sfz-instrument"
+    spdx: "CC-BY-3.0"
+    licenseCategory: "Permissive-Attr"
+    author: "Paul Battersby & Community Contributors"
+    url: "https://virtualplaying.com/virtual-playing-orchestra/"
+    format: ["SFZ", "WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Curated ~500MB SFZ orchestra compiled from VSCO2, Sonatina, and Univ. of Iowa samples. Retain attribution per docs."
+
+  - id: "odin2-synth"
+    name: "Odin 2 Polyphonic Synthesizer"
+    kind: "open-plugin-synth"
+    spdx: "GPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://thewavewarden.com/pages/odin-2"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "24-voice analog/wavetable synthesizer; rendered audio output unrestricted."
+
+  - id: "dexed-fm"
+    name: "Dexed FM Synthesizer"
+    kind: "open-plugin-synth"
+    spdx: "GPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://asb2m10.github.io/dexed/"
+    format: ["LV2", "VST3", "AU"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Classic Yamaha DX7 FM emulator ideal for retro JRPG electric pianos and bells."
+
+  - id: "cardinal-modular"
+    name: "Cardinal Open-Source Modular Synth"
+    kind: "open-plugin-synth"
+    spdx: "GPL-3.0-or-later"
+    licenseCategory: "Public-Open"
+    url: "https://github.com/DISTRHO/Cardinal"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Self-contained open-source VCV Rack plugin edition for ambient/experimental soundscapes."
+
+  - id: "airwindows-fx"
+    name: "Airwindows Open Audio Plugins"
+    kind: "open-plugin-fx"
+    spdx: "MIT"
+    licenseCategory: "Public-Open"
+    url: "https://www.airwindows.com/"
+    format: ["LV2", "VST3", "CLAP"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Minimalist MIT-licensed mastering, saturation, and spatial FX collection."
+
+  - id: "openair-ir"
+    name: "OpenAIR Convolution Reverb Impulse Responses"
+    kind: "sample-hub"
+    spdx: "MIXED-PER-FILE"
+    licenseCategory: "Unknown"
+    url: "https://www.openair.hosted.york.ac.uk/"
+    format: ["WAV"]
+    allowsOpenStems: true
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "Real acoustic hall/church/cave impulse responses. Verify per-file SPDX (use CC-BY / CC-BY-SA; reject NC entries)."
+
+  - id: "sonniss-gdc-audio"
+    name: "Sonniss GDC Game Audio Bundle"
+    kind: "sample-pack"
+    spdx: "LicenseRef-Sonniss-GDC-RoyaltyFree"
+    licenseCategory: "Commercial-Mix-Only"
+    url: "https://sonniss.com/gameaudiogdc"
+    format: ["WAV"]
+    allowsOpenStems: false
+    allowsReproducibleTier: false
+    requiresShareAlike: false
+    notes: "Free royalty-free commercial game use without attribution, but raw SFX cannot be redistributed inside Open Stems or Reproducible Source packs."

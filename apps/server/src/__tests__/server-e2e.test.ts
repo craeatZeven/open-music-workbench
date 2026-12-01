@@ -394,16 +394,21 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
       await writeFile(pendingFile, "saving...");
       await writeFile(sessionFile, '<?xml version="1.0"?><Session version="7003" name="live">');
 
-      await new Promise((r) => setTimeout(r, 90));
-      const midStateRes = await watchSrv.app.inject({
-        method: "GET",
-        url: "/api/daw/ardour/watcher",
-        headers: { host: "127.0.0.1:4321" },
-      });
-      expect(midStateRes.statusCode).toBe(200);
-      expect(midStateRes.json().watcher.active).toBe(true);
-      expect(midStateRes.json().watcher.autoCollectCount).toBe(0);
-      expect(midStateRes.json().watcher.skippedLockedCount).toBeGreaterThanOrEqual(1);
+      let midWatcher: { active: boolean; autoCollectCount: number; skippedLockedCount: number } | undefined;
+      for (let i = 0; i < 25; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const midStateRes = await watchSrv.app.inject({
+          method: "GET",
+          url: "/api/daw/ardour/watcher",
+          headers: { host: "127.0.0.1:4321" },
+        });
+        expect(midStateRes.statusCode).toBe(200);
+        midWatcher = midStateRes.json().watcher;
+        if (midWatcher && midWatcher.skippedLockedCount >= 1) break;
+      }
+      expect(midWatcher?.active).toBe(true);
+      expect(midWatcher?.autoCollectCount).toBe(0);
+      expect(midWatcher?.skippedLockedCount).toBeGreaterThanOrEqual(1);
 
       // 2. Remove .pending and perform burst writes with complete Ardour 8 XML containing a hardcoded Windows path
       await rm(pendingFile, { force: true });
