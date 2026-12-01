@@ -988,24 +988,24 @@ export function App() {
               className="btn"
               onClick={() => setOpenMenu((m) => (m === "export" ? null : "export"))}
             >
-              导出与工程 ▾
+              工程文件 ▾
             </button>
             {openMenu === "export" && (
               <div className="popover">
                 <div className="pop-section">
-                  <span className="pop-title">快速导出（纯浏览器可用）</span>
+                  <span className="pop-title">导出乐谱与跨软件工程</span>
                   <button className="btn" onClick={handleBrowserMidiDownload}>
-                    📥 下载标准 MIDI (.mid)
+                    📥 导出标准 MIDI (.mid)
                   </button>
                   <button className="btn" onClick={handleBrowserDawProjectDownload}>
-                    📥 下载通用工程 (.dawproject)
+                    📥 导出通用工程 (.dawproject)
                   </button>
                 </div>
                 <div className="pop-section">
-                  <span className="pop-title">工程备份与共创</span>
+                  <span className="pop-title">本工作台工程备份</span>
                   <div className="row">
                     <button className="btn" style={{ flex: 1 }} onClick={handleExportOmpJson}>
-                      💾 导出 .omp.json
+                      💾 另存为 .omp.json
                     </button>
                     <button
                       className="btn"
@@ -1021,40 +1021,17 @@ export function App() {
                   </button>
                 </div>
                 <div className="pop-section">
-                  <span className="pop-title">专业 DAW 交接设置</span>
-                  <select
-                    className="select"
-                    value={drumMapTarget}
-                    onChange={(e) => setDrumMapTarget(e.target.value as DrumMapTarget)}
+                  <span className="pop-title">需要换真乐器音源？</span>
+                  <button
+                    className="btn"
+                    style={{ justifyContent: "center" }}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setTab("bom");
+                    }}
                   >
-                    <option value="salamander-drumkit">鼓键位：Salamander SFZ</option>
-                    <option value="drumgizmo-crocell">鼓键位：DrumGizmo Crocell</option>
-                    <option value="gm-standard">鼓键位：GM 标准映射</option>
-                  </select>
-                  {token ? (
-                    <>
-                      <button className="btn btn-primary" onClick={() => void generateArdourSeed()}>
-                        🎛️ 生成 Ardour 8 种子会话
-                      </button>
-                      <div className="row">
-                        <button className="btn" style={{ flex: 1 }} onClick={() => void triggerMidiHandoff()}>
-                          📤 落盘 MIDI (v{handoff.latestRevision + 1})
-                        </button>
-                        <button className="btn" style={{ flex: 1 }} onClick={() => void exportDawProjectFile()}>
-                          📦 落盘 .dawproject
-                        </button>
-                      </div>
-                      {handoff.compositionFrozen && (
-                        <button className="btn" onClick={() => void unfreezeNewBranch()}>
-                          🌿 解冻新作曲分支
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                      当前为纯网页在线模式；本机运行 <code>pnpm dev</code> 可解锁 Ardour 种子与本地落盘。
-                    </span>
-                  )}
+                    前往「2 真音色与版权」联动 Ardour ↗
+                  </button>
                 </div>
               </div>
             )}
@@ -2097,6 +2074,43 @@ export function App() {
                 徽章：{bomReport.opennessBadge}
                 {bomReport.requiresShareAlikeTag ? " · ShareAlike" : ""}
               </span>
+            </div>
+          </div>
+
+          {/* Step 2A: Dedicated Ardour DAW Handoff Bar */}
+          <div className="alert" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <div>
+                <strong style={{ fontSize: 13 }}>🎛️ 第一步：把阶段 1 的乐谱交给本机开源 DAW（Ardour 8）换真音色</strong>
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>
+                  按所选鼓键位自动落盘分轨 MIDI 并生成可直接在 Ardour 8 打开的工程会话，不覆盖你之前的混音进度。
+                </div>
+              </div>
+              {handoff.compositionFrozen && (
+                <button className="btn" onClick={() => void unfreezeNewBranch()}>
+                  🌿 解冻新作曲分支
+                </button>
+              )}
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <select
+                className="select"
+                value={drumMapTarget}
+                onChange={(e) => setDrumMapTarget(e.target.value as DrumMapTarget)}
+              >
+                <option value="salamander-drumkit">鼓键位：Salamander SFZ</option>
+                <option value="drumgizmo-crocell">鼓键位：DrumGizmo Crocell</option>
+                <option value="gm-standard">鼓键位：GM 标准映射</option>
+              </select>
+              <button className="btn btn-primary" disabled={!token} onClick={() => void generateArdourSeed()}>
+                🎛️ 生成 Ardour 8 种子会话
+              </button>
+              <button className="btn" disabled={!token} onClick={() => void triggerMidiHandoff()}>
+                📤 落盘 MIDI (v{handoff.latestRevision + 1})
+              </button>
+              <button className="btn" disabled={!token} onClick={() => void exportDawProjectFile()}>
+                📦 落盘 .dawproject
+              </button>
             </div>
           </div>
 
