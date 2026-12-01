@@ -9,6 +9,7 @@ import {
   computeAudioDualHashes,
   createWorkbenchServer,
   encodeStereo16BitWav,
+  extractMusicDirectorPlanFromCliOutput,
   initializeSongDirectoryIfNeeded,
   parseWavBuffer,
   runPhaseInversionNullTest,
@@ -672,4 +673,75 @@ describe("Sandboxed Local Server + Audio QC + Static Showcase E2E", () => {
       await rm(phaseDir, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("extracts CLI JSON plans and runs /api/agent/cli with injected Antigravity runner", async () => {
+    // 1. Verify parser handles wrapped `{ result: "```json ... ```" }` CLI envelope
+    const wrapped = JSON.stringify({
+      type: "result",
+      result:
+        '```json\n{"reply":"已改成夜晚雨景和弦","appliedSummary":"更新雨夜和弦","operation":"update-active-section","bpm":88,"recommendedPalette":"felt-piano","sections":[{"name":"雨夜序曲","chords":["Dm9","G13","Cmaj9","A7"],"arrangementStyle":"flowing"}]}\n```',
+    });
+    const parsed = extractMusicDirectorPlanFromCliOutput(wrapped);
+    expect(parsed.operation).toBe("update-active-section");
+    expect(parsed.bpm).toBe(88);
+
+    // 2. Verify /api/agent/cli/status + /api/agent/cli full server flow with injected runner
+    const cliDir = await mkdtemp(path.join(os.tmpdir(), "omp-cli-agent-"));
+    await initializeSongDirectoryIfNeeded(cliDir);
+    const cliSrv = await createWorkbenchServer({
+      workspaceRoot,
+      songDir: cliDir,
+      cliAgentRunner: async (input) => {
+        expect(input.provider).toBe("agy");
+        expect(input.prompt).toContain("把当前段落改成爵士雨夜");
+        return {
+          ok: true,
+          provider: input.provider,
+          plan: parsed,
+          durationMs: 420,
+        };
+      },
+    });
+    await cliSrv.app.ready();
+
+    try {
+      const statusRes = await cliSrv.app.inject({
+        method: "GET",
+        url: "/api/agent/cli/status",
+        headers: { host: "127.0.0.1:4321" },
+      });
+      expect(statusRes.statusCode).toBe(200);
+      expect(statusRes.json().ok).toBe(true);
+      expect(Array.isArray(statusRes.json().providers)).toBe(true);
+
+      const postRes = await cliSrv.app.inject({
+        method: "POST",
+        url: "/api/agent/cli",
+        headers: {
+          host: "127.0.0.1:4321",
+          "x-omp-token": cliSrv.sessionToken,
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify({
+          provider: "agy",
+          prompt: "把当前段落改成爵士雨夜",
+          activeSectionId: "sec-intro",
+        }),
+      });
+      expect(postRes.statusCode, postRes.body).toBe(200);
+      const body = postRes.json();
+      expect(body.ok).toBe(true);
+      expect(body.provider).toBe("agy");
+      expect(body.result.project.bpm).toBe(88);
+      expect(body.result.project.chords.slice(0, 4).map((c: any) => c.symbol)).toEqual([
+        "Dm9",
+        "G13",
+        "Cmaj9",
+        "A7",
+      ]);
+    } finally {
+      await cliSrv.app.close();
+      await rm(cliDir, { recursive: true, force: true });
+    }
+  });
 });

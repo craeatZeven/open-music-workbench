@@ -1,5 +1,15 @@
-import { Note } from "tonal";
-import type { OmpProject } from "./schema.js";
+import { Chord, Note } from "tonal";
+import { z } from "zod";
+import {
+  MusicalModeSchema,
+  OmpProjectSchema,
+  SectionKindSchema,
+  type ChordEvent,
+  type MusicalMode,
+  type NoteEvent,
+  type OmpProject,
+  type SectionSpec,
+} from "./schema.js";
 import {
   addProjectSection,
   applyMotionCardToSection,
@@ -610,6 +620,676 @@ export function runMusicAgentPrompt(
     project: updated,
     reply: `已根据你的方向「${text || "新灵感"}」为段落「${sec?.name ?? "当前段"}」重新生成了一句贴合和弦的旋律动机（轮廓：${contour} / 密度：${density}），试听看看感觉如何！`,
     appliedSummary: "按指令重写本段旋律动机",
+    autoPlayMode: "section-loop",
+  };
+}
+
+// ============================================================================
+// Structured LLM Music Director Protocol (for Antigravity `agy` / Claude CLI)
+// ============================================================================
+
+export const LlmMelodyNoteSchema = z.object({
+  step: z.number().int().min(0).max(128),
+  pitch: z.string().min(2).max(6),
+  durationSteps: z.number().int().min(1).max(16).optional(),
+  velocity: z.number().int().min(30).max(124).optional(),
+});
+
+export const LlmSectionPlanSchema = z.object({
+  name: z.string().min(1).max(40),
+  kind: SectionKindSchema.optional(),
+  barCount: z.number().int().min(2).max(8).optional(),
+  keyTonic: z.string().min(1).max(3).optional(),
+  keyMode: MusicalModeSchema.optional(),
+  timeSignature: z.tuple([z.number().int().min(2).max(12), z.union([z.literal(4), z.literal(8)])]).optional(),
+  chords: z.array(z.string().min(1).max(16)).min(1).max(8).optional(),
+  melodyContour: z.enum(["arch", "ascending", "descending", "floating"]).optional(),
+  melodyDensity: z.enum(["sparse", "lyrical", "flowing"]).optional(),
+  melodyNotes: z.array(LlmMelodyNoteSchema).max(64).optional(),
+  arrangementStyle: z.enum(["quiet", "flowing", "climax", "balanced"]).optional(),
+  muteDrums: z.boolean().optional(),
+});
+
+export const LlmMusicDirectorPlanSchema = z.object({
+  reply: z.string().min(1),
+  appliedSummary: z.string().min(1).max(48),
+  operation: z.enum([
+    "compose-sections",
+    "update-active-section",
+    "append-section",
+    "develop-active",
+    "fix-avoid-notes",
+    "explain-only",
+  ]),
+  title: z.string().min(1).max(60).optional(),
+  bpm: z.number().min(50).max(190).optional(),
+  recommendedPalette: z
+    .enum(["felt-piano", "warm-strings", "eastern-pluck", "scifi-ambient", "retro-chiptune"])
+    .optional(),
+  recommendedReverb: z.number().min(0.05).max(0.85).optional(),
+  developAction: z
+    .enum(["arpeggiate-harmony", "lift-melody-octave", "strip-to-quiet", "swell-dynamics"])
+    .optional(),
+  sections: z.array(LlmSectionPlanSchema).min(1).max(4).optional(),
+});
+
+export type LlmSectionPlan = z.infer<typeof LlmSectionPlanSchema>;
+export type LlmMusicDirectorPlan = z.infer<typeof LlmMusicDirectorPlanSchema>;
+
+/**
+ * Standard JSON Schema passed directly to `agy --json-schema` (or other structured CLI runners).
+ */
+export const LLM_MUSIC_DIRECTOR_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["reply", "appliedSummary", "operation"],
+  properties: {
+    reply: {
+      type: "string",
+      description: "Concise, helpful reply in the user's language explaining the musical changes made.",
+    },
+    appliedSummary: {
+      type: "string",
+      description: "Short 4-16 character toast summary of what changed.",
+    },
+    operation: {
+      type: "string",
+      enum: [
+        "compose-sections",
+        "update-active-section",
+        "append-section",
+        "develop-active",
+        "fix-avoid-notes",
+        "explain-only",
+      ],
+    },
+    title: { type: "string" },
+    bpm: { type: "number", minimum: 50, maximum: 190 },
+    recommendedPalette: {
+      type: "string",
+      enum: ["felt-piano", "warm-strings", "eastern-pluck", "scifi-ambient", "retro-chiptune"],
+    },
+    recommendedReverb: { type: "number", minimum: 0.05, maximum: 0.85 },
+    developAction: {
+      type: "string",
+      enum: ["arpeggiate-harmony", "lift-melody-octave", "strip-to-quiet", "swell-dynamics"],
+    },
+    sections: {
+      type: "array",
+      minItems: 1,
+      maxItems: 4,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name"],
+        properties: {
+          name: { type: "string" },
+          kind: {
+            type: "string",
+            enum: ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Instrumental", "Outro"],
+          },
+          barCount: { type: "integer", minimum: 2, maximum: 8 },
+          keyTonic: { type: "string", description: "Note name like C, D, Eb, F#, A, Bb" },
+          keyMode: {
+            type: "string",
+            enum: [
+              "major",
+              "minor",
+              "dorian",
+              "lydian",
+              "phrygian",
+              "mixolydian",
+              "pentatonic-major",
+              "pentatonic-minor",
+            ],
+          },
+          timeSignature: {
+            type: "array",
+            minItems: 2,
+            maxItems: 2,
+            items: { type: "integer" },
+          },
+          chords: {
+            type: "array",
+            minItems: 1,
+            maxItems: 8,
+            items: { type: "string" },
+            description: "One chord symbol per bar, e.g. ['Em9', 'Cmaj7', 'Am9', 'B7']",
+          },
+          melodyContour: {
+            type: "string",
+            enum: ["arch", "ascending", "descending", "floating"],
+          },
+          melodyDensity: {
+            type: "string",
+            enum: ["sparse", "lyrical", "flowing"],
+          },
+          melodyNotes: {
+            type: "array",
+            maxItems: 64,
+            description:
+              "Optional explicit melody notes on an 8th-note grid (step 0 = start of section, 8 steps per 4/4 bar).",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["step", "pitch"],
+              properties: {
+                step: { type: "integer", minimum: 0, maximum: 128 },
+                pitch: { type: "string", description: "Scientific pitch like E5, G#4, C5" },
+                durationSteps: { type: "integer", minimum: 1, maximum: 16 },
+                velocity: { type: "integer", minimum: 30, maximum: 124 },
+              },
+            },
+          },
+          arrangementStyle: {
+            type: "string",
+            enum: ["quiet", "flowing", "climax", "balanced"],
+          },
+          muteDrums: { type: "boolean" },
+        },
+      },
+    },
+  },
+} as const;
+
+/**
+ * Builds a concise, context-rich prompt for an external LLM CLI (e.g., Antigravity `agy` or `claude`)
+ * to act as a real music director & arranger for the active Open Music Studio project.
+ */
+export function buildMusicDirectorCliPrompt(
+  project: OmpProject,
+  activeSectionId: string,
+  userPrompt: string,
+): string {
+  const boundsList = getAllSectionTickBounds(project);
+  const activeBounds = boundsList.find((b) => b.section.id === activeSectionId) ?? boundsList[0]!;
+  const diagnostics = diagnoseProjectForAgent(project, activeBounds.section.id);
+
+  const sectionsSummary = boundsList.map((b) => {
+    const chords = project.chords
+      .filter((c) => c.startTick >= b.startTick && c.startTick < b.endTick)
+      .sort((a, c2) => a.startTick - c2.startTick)
+      .map((c) => c.symbol);
+    const melCount =
+      project.layers
+        .find((l) => l.role === "melody")
+        ?.notes.filter((n) => n.startTick >= b.startTick && n.startTick < b.endTick).length ?? 0;
+    return {
+      id: b.section.id,
+      isActive: b.section.id === activeBounds.section.id,
+      name: b.section.name,
+      kind: b.section.kind,
+      barCount: b.section.barCount,
+      key: `${b.section.keyTonic} ${b.section.keyMode}`,
+      timeSignature: `${b.section.timeSignature[0]}/${b.section.timeSignature[1]}`,
+      chords,
+      melodyNoteCount: melCount,
+    };
+  });
+
+  const diagSummary = diagnostics.map((d) => `${d.badge}: ${d.title}`);
+
+  return [
+    "You are the AI Music Director inside Open Music Studio (a 4-track DAW: melody, harmony, bass, drums).",
+    "Do NOT use any tools, do NOT read or write files, and do NOT run commands. Reply ONLY with one valid JSON object matching the required JSON schema.",
+    "",
+    "Current Project Snapshot:",
+    JSON.stringify(
+      {
+        title: project.title,
+        bpm: project.bpm,
+        activeSectionId: activeBounds.section.id,
+        sections: sectionsSummary,
+        diagnostics: diagSummary,
+      },
+      null,
+      2,
+    ),
+    "",
+    "Composition Guidelines:",
+    "- Use `compose-sections` when the user asks to write a new piece, scene soundtrack, or multi-section song (e.g. 2-3 sections with dramatic arc).",
+    "- Use `update-active-section` when modifying the current section's chords, mode, mood, or melody.",
+    "- Use `append-section` when adding a new section (e.g. Outro, Chorus, Bridge).",
+    "- Use `develop-active` for quick texture/dynamic transforms (`arpeggiate-harmony`, `lift-melody-octave`, `strip-to-quiet`, `swell-dynamics`).",
+    "- Use `fix-avoid-notes` when asked to fix clashing/dissonant melody notes.",
+    "- Use `explain-only` when the user is only asking a music theory question without requesting score edits.",
+    "- When composing or updating a section, provide tasteful chord symbols (1 per bar) AND either custom `melodyNotes` (memorable, singable melody on an 8th-note grid in C4-A5 range) or `melodyContour` + `melodyDensity`.",
+    "- Choose the best `recommendedPalette` (`felt-piano`, `warm-strings`, `eastern-pluck`, `scifi-ambient`, `retro-chiptune`) and `recommendedReverb` (0.15-0.75).",
+    "- Write `reply` and `appliedSummary` in concise, natural Chinese (unless the user wrote in English).",
+    "",
+    `User Request: ${userPrompt.trim()}`,
+  ].join("\n");
+}
+
+function buildSectionArrangementFromPlan(
+  planSec: LlmSectionPlan,
+  secSpec: SectionSpec,
+  startTick: number,
+  ppq: number,
+  seed: number,
+): {
+  chords: ChordEvent[];
+  harmonyNotes: NoteEvent[];
+  bassNotes: NoteEvent[];
+  drumNotes: NoteEvent[];
+  melodyNotes: NoteEvent[];
+} {
+  const ticksPerBar = Math.round((ppq * 4 * secSpec.timeSignature[0]) / secSpec.timeSignature[1]);
+  const eighthTicks = Math.round(ppq / 2);
+  const rawChords =
+    planSec.chords && planSec.chords.length > 0
+      ? planSec.chords
+      : [`${secSpec.keyTonic}${isMajorFamilyMode(secSpec.keyMode) ? "maj7" : "m7"}`];
+
+  const chords: ChordEvent[] = [];
+  const harmonyNotes: NoteEvent[] = [];
+  const bassNotes: NoteEvent[] = [];
+  const drumNotes: NoteEvent[] = [];
+  const style = planSec.arrangementStyle ?? "balanced";
+  const stepsPerBar = Math.max(2, Math.round(ticksPerBar / eighthTicks));
+
+  for (let bar = 0; bar < secSpec.barCount; bar++) {
+    const rawSym = rawChords[bar % rawChords.length] ?? rawChords[0]!;
+    const parsed = Chord.get(rawSym);
+    const symbol = parsed.empty ? `${secSpec.keyTonic}m7` : rawSym;
+    const effective = parsed.empty ? Chord.get(symbol) : parsed;
+    const barTick = startTick + bar * ticksPerBar;
+
+    chords.push({
+      id: `ch-${secSpec.id}-${bar + 1}`,
+      symbol,
+      startTick: barTick,
+      durationTicks: ticksPerBar,
+      comment: `AI 编配 (${secSpec.name})`,
+    });
+
+    const pitchClasses = effective.notes.length > 0 ? effective.notes : [secSpec.keyTonic];
+    const rootPc = effective.tonic || pitchClasses[0] || secSpec.keyTonic;
+    const rootBassMidi = Note.midi(`${rootPc}2`) ?? 40;
+    const fifthPc = pitchClasses[2] ?? pitchClasses[1] ?? rootPc;
+    const fifthBassMidi = Note.midi(`${fifthPc}2`) ?? rootBassMidi + 7;
+
+    // Bass layer
+    if (style === "quiet") {
+      bassNotes.push({
+        id: `ai-b-${secSpec.id}-${bar}-0`,
+        midi: Math.max(33, Math.min(52, rootBassMidi)),
+        startTick: barTick,
+        durationTicks: ticksPerBar,
+        velocity: 62,
+      });
+    } else {
+      const halfBar = Math.round(ticksPerBar / 2);
+      bassNotes.push({
+        id: `ai-b-${secSpec.id}-${bar}-0`,
+        midi: Math.max(33, Math.min(52, rootBassMidi)),
+        startTick: barTick,
+        durationTicks: halfBar,
+        velocity: style === "climax" ? 96 : 82,
+      });
+      bassNotes.push({
+        id: `ai-b-${secSpec.id}-${bar}-1`,
+        midi: Math.max(33, Math.min(54, fifthBassMidi)),
+        startTick: barTick + halfBar,
+        durationTicks: ticksPerBar - halfBar,
+        velocity: style === "climax" ? 88 : 74,
+      });
+    }
+
+    // Harmony voicing in octave 3-4
+    const voicingMidis = pitchClasses
+      .slice(0, 4)
+      .map((pc, idx) => {
+        const oct = idx === 0 ? 3 : 4;
+        return Note.midi(`${pc}${oct}`) ?? 60 + idx * 4;
+      })
+      .sort((a, b) => a - b);
+
+    if (style === "flowing" || style === "climax") {
+      for (let s = 0; s < stepsPerBar; s++) {
+        const midi = voicingMidis[s % voicingMidis.length] ?? 60;
+        harmonyNotes.push({
+          id: `ai-h-${secSpec.id}-${bar}-${s}`,
+          midi,
+          startTick: barTick + s * eighthTicks,
+          durationTicks: eighthTicks,
+          velocity: style === "climax" ? 80 : 66 + (s % 2 === 0 ? 6 : 0),
+        });
+      }
+    } else {
+      voicingMidis.forEach((midi, idx) => {
+        harmonyNotes.push({
+          id: `ai-h-${secSpec.id}-${bar}-${idx}`,
+          midi,
+          startTick: barTick,
+          durationTicks: ticksPerBar,
+          velocity: style === "quiet" ? 56 : 68,
+        });
+      });
+    }
+
+    // Subtle rhythmic/timpani pulse unless quiet
+    if (style !== "quiet") {
+      drumNotes.push({
+        id: `ai-d-${secSpec.id}-${bar}-k0`,
+        midi: 36,
+        startTick: barTick,
+        durationTicks: eighthTicks,
+        velocity: style === "climax" ? 104 : 84,
+      });
+      if (stepsPerBar >= 6) {
+        const midStep = Math.floor(stepsPerBar / 2);
+        drumNotes.push({
+          id: `ai-d-${secSpec.id}-${bar}-s1`,
+          midi: style === "climax" ? 38 : 42,
+          startTick: barTick + midStep * eighthTicks,
+          durationTicks: eighthTicks,
+          velocity: style === "climax" ? 94 : 68,
+        });
+      }
+      if (style === "climax") {
+        for (let s = 0; s < stepsPerBar; s += 2) {
+          drumNotes.push({
+            id: `ai-d-${secSpec.id}-${bar}-hh-${s}`,
+            midi: 42,
+            startTick: barTick + s * eighthTicks,
+            durationTicks: Math.round(eighthTicks / 2),
+            velocity: 68,
+          });
+        }
+      }
+    }
+  }
+
+  // Optional explicit LLM melody notes (validated & clamped)
+  const totalSectionTicks = secSpec.barCount * ticksPerBar;
+  const melodyNotes: NoteEvent[] = [];
+  if (planSec.melodyNotes && planSec.melodyNotes.length > 0) {
+    planSec.melodyNotes.forEach((mn, idx) => {
+      const midiRaw = Note.midi(mn.pitch);
+      if (midiRaw == null) return;
+      const clampedMidi = Math.max(48, Math.min(88, midiRaw));
+      const relTick = mn.step * eighthTicks;
+      if (relTick < 0 || relTick >= totalSectionTicks) return;
+      const dur = Math.min(
+        totalSectionTicks - relTick,
+        Math.max(eighthTicks, (mn.durationSteps ?? 2) * eighthTicks),
+      );
+      melodyNotes.push({
+        id: `ai-m-${secSpec.id}-${seed}-${idx}`,
+        midi: clampedMidi,
+        startTick: startTick + relTick,
+        durationTicks: dur,
+        velocity: Math.max(40, Math.min(120, mn.velocity ?? (style === "climax" ? 96 : 82))),
+      });
+    });
+  }
+
+  return { chords, harmonyNotes, bassNotes, drumNotes, melodyNotes };
+}
+
+function resolveValidTonic(candidate: string | undefined, fallback: string): string {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return fallback;
+  const ch = Note.chroma(trimmed);
+  return typeof ch === "number" && Number.isFinite(ch) ? trimmed : fallback;
+}
+
+/**
+ * Safely validates and executes a structured `LlmMusicDirectorPlan` returned by an external
+ * LLM CLI (`agy` / `claude`) against the current `OmpProject`.
+ */
+export function applyLlmMusicDirectorPlan(
+  project: OmpProject,
+  activeSectionId: string,
+  rawPlan: unknown,
+  seed = 1,
+): AgentActionResult {
+  const plan = LlmMusicDirectorPlanSchema.parse(rawPlan);
+
+  if (plan.operation === "explain-only") {
+    return {
+      project,
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+    };
+  }
+
+  if (plan.operation === "fix-avoid-notes") {
+    const fixed = fixAvoidNotesInSection(project, activeSectionId);
+    return {
+      project: fixed.project,
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+      autoPlayMode: "section-loop",
+    };
+  }
+
+  if (plan.operation === "develop-active") {
+    const action = plan.developAction ?? "arpeggiate-harmony";
+    let updated = developSectionArrangement(project, activeSectionId, action);
+    if (plan.bpm) updated = { ...updated, bpm: Math.round(plan.bpm) };
+    if (plan.title) updated = { ...updated, title: plan.title };
+    return {
+      project: OmpProjectSchema.parse(updated),
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+      autoPlayMode: "section-loop",
+    };
+  }
+
+  const baseBounds = getAllSectionTickBounds(project);
+  const currentActive = baseBounds.find((b) => b.section.id === activeSectionId) ?? baseBounds[0]!;
+
+  if (plan.operation === "compose-sections" && plan.sections && plan.sections.length > 0) {
+    let cursorBar = 1;
+    let cursorTick = 0;
+    const newSections: SectionSpec[] = [];
+    const allChords: ChordEvent[] = [];
+    const allHarmony: NoteEvent[] = [];
+    const allBass: NoteEvent[] = [];
+    const allDrums: NoteEvent[] = [];
+    const explicitMelodySections = new Set<string>();
+    const allExplicitMelody: NoteEvent[] = [];
+    let anyDrumsMuted = true;
+
+    plan.sections.forEach((pSec, idx) => {
+      const barCount = Math.max(2, Math.min(8, pSec.barCount ?? 4));
+      const tonic = resolveValidTonic(pSec.keyTonic, currentActive.section.keyTonic);
+      const mode: MusicalMode = pSec.keyMode ?? currentActive.section.keyMode;
+      const ts: [number, 2 | 4 | 8 | 16] =
+        pSec.timeSignature && (pSec.timeSignature[1] === 4 || pSec.timeSignature[1] === 8)
+          ? [Math.max(2, Math.min(12, pSec.timeSignature[0])), pSec.timeSignature[1]]
+          : [4, 4];
+      const secSpec: SectionSpec = {
+        id: `sec-ai-${idx + 1}`,
+        name: pSec.name,
+        kind: pSec.kind ?? (idx === 0 ? "Intro" : idx === plan.sections!.length - 1 ? "Chorus" : "Verse"),
+        startBar: cursorBar,
+        barCount,
+        keyTonic: tonic,
+        keyMode: mode,
+        timeSignature: ts,
+      };
+      newSections.push(secSpec);
+
+      const built = buildSectionArrangementFromPlan(pSec, secSpec, cursorTick, project.ppq, seed + idx * 11);
+      allChords.push(...built.chords);
+      allHarmony.push(...built.harmonyNotes);
+      allBass.push(...built.bassNotes);
+      allDrums.push(...built.drumNotes);
+      if (built.melodyNotes.length > 0) {
+        explicitMelodySections.add(secSpec.id);
+        allExplicitMelody.push(...built.melodyNotes);
+      }
+      if (pSec.muteDrums === false || pSec.arrangementStyle === "climax") {
+        anyDrumsMuted = false;
+      }
+
+      const ticksPerBar = Math.round((project.ppq * 4 * ts[0]) / ts[1]);
+      cursorBar += barCount;
+      cursorTick += barCount * ticksPerBar;
+    });
+
+    let updated: OmpProject = {
+      ...project,
+      title: plan.title ?? project.title,
+      bpm: plan.bpm ? Math.round(plan.bpm) : project.bpm,
+      sections: newSections,
+      chords: allChords,
+      layers: project.layers.map((l) => {
+        if (l.role === "harmony") return { ...l, notes: allHarmony };
+        if (l.role === "bass") return { ...l, notes: allBass };
+        if (l.role === "drums") return { ...l, muted: anyDrumsMuted && allDrums.length === 0 ? true : l.muted, notes: allDrums };
+        if (l.role === "melody") return { ...l, notes: allExplicitMelody };
+        return l;
+      }),
+    };
+
+    // For sections without explicit LLM melody notes, spark chord-locked motifs using requested contour/density
+    plan.sections.forEach((pSec, idx) => {
+      const secId = `sec-ai-${idx + 1}`;
+      if (!explicitMelodySections.has(secId)) {
+        updated = generateMotifInSection(updated, secId, {
+          contour: pSec.melodyContour ?? (idx === 0 ? "floating" : idx === plan.sections!.length - 1 ? "ascending" : "arch"),
+          density: pSec.melodyDensity ?? (pSec.arrangementStyle === "quiet" ? "sparse" : pSec.arrangementStyle === "flowing" ? "flowing" : "lyrical"),
+          seed: seed + idx * 13 + 3,
+          velocity: pSec.arrangementStyle === "climax" ? 96 : pSec.arrangementStyle === "quiet" ? 72 : 84,
+        });
+      }
+    });
+
+    return {
+      project: OmpProjectSchema.parse(updated),
+      focusSectionId: newSections[0]?.id,
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+      autoPlayMode: "full",
+    };
+  }
+
+  if (plan.operation === "append-section" && plan.sections && plan.sections[0]) {
+    const pSec = plan.sections[0];
+    const barCount = Math.max(2, Math.min(8, pSec.barCount ?? 4));
+    const added = addProjectSection(project, {
+      name: pSec.name,
+      kind: pSec.kind ?? "Outro",
+      barCount,
+    });
+    let updated = added.project;
+    const newBounds = getSectionTickBounds(updated, added.newSectionId);
+    const tonic = resolveValidTonic(pSec.keyTonic, newBounds.section.keyTonic);
+    const mode: MusicalMode = pSec.keyMode ?? newBounds.section.keyMode;
+    const nextSecSpec: SectionSpec = {
+      ...newBounds.section,
+      keyTonic: tonic,
+      keyMode: mode,
+    };
+    const built = buildSectionArrangementFromPlan(pSec, nextSecSpec, newBounds.startTick, updated.ppq, seed + 29);
+
+    updated = {
+      ...updated,
+      bpm: plan.bpm ? Math.round(plan.bpm) : updated.bpm,
+      sections: updated.sections.map((s) => (s.id === nextSecSpec.id ? nextSecSpec : s)),
+      chords: [
+        ...updated.chords.filter((c) => c.startTick < newBounds.startTick || c.startTick >= newBounds.endTick),
+        ...built.chords,
+      ].sort((a, b) => a.startTick - b.startTick),
+      layers: updated.layers.map((l) => {
+        const outside = l.notes.filter((n) => n.startTick < newBounds.startTick || n.startTick >= newBounds.endTick);
+        if (l.role === "harmony") return { ...l, notes: [...outside, ...built.harmonyNotes] };
+        if (l.role === "bass") return { ...l, notes: [...outside, ...built.bassNotes] };
+        if (l.role === "drums") return { ...l, notes: [...outside, ...built.drumNotes] };
+        if (l.role === "melody" && built.melodyNotes.length > 0) return { ...l, notes: [...outside, ...built.melodyNotes] };
+        return l;
+      }),
+    };
+
+    if (built.melodyNotes.length === 0) {
+      updated = generateMotifInSection(updated, nextSecSpec.id, {
+        contour: pSec.melodyContour ?? "descending",
+        density: pSec.melodyDensity ?? "lyrical",
+        seed: seed + 31,
+        velocity: pSec.arrangementStyle === "climax" ? 96 : 80,
+      });
+    }
+
+    return {
+      project: OmpProjectSchema.parse(updated),
+      focusSectionId: nextSecSpec.id,
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+      autoPlayMode: "section-loop",
+    };
+  }
+
+  // Default: `update-active-section`
+  const pSec = plan.sections?.[0];
+  if (!pSec) {
+    return {
+      project: plan.bpm ? OmpProjectSchema.parse({ ...project, bpm: Math.round(plan.bpm) }) : project,
+      reply: plan.reply,
+      appliedSummary: plan.appliedSummary,
+      recommendedPalette: plan.recommendedPalette,
+      recommendedReverb: plan.recommendedReverb,
+    };
+  }
+
+  const tonic = resolveValidTonic(pSec.keyTonic, currentActive.section.keyTonic);
+  const mode: MusicalMode = pSec.keyMode ?? currentActive.section.keyMode;
+  const nextSecSpec: SectionSpec = {
+    ...currentActive.section,
+    name: pSec.name || currentActive.section.name,
+    keyTonic: tonic,
+    keyMode: mode,
+  };
+  const built = buildSectionArrangementFromPlan(pSec, nextSecSpec, currentActive.startTick, project.ppq, seed + 19);
+
+  let updated: OmpProject = {
+    ...project,
+    title: plan.title ?? project.title,
+    bpm: plan.bpm ? Math.round(plan.bpm) : project.bpm,
+    sections: project.sections.map((s) => (s.id === nextSecSpec.id ? nextSecSpec : s)),
+    chords: [
+      ...project.chords.filter((c) => c.startTick < currentActive.startTick || c.startTick >= currentActive.endTick),
+      ...built.chords,
+    ].sort((a, b) => a.startTick - b.startTick),
+    layers: project.layers.map((l) => {
+      const outside = l.notes.filter((n) => n.startTick < currentActive.startTick || n.startTick >= currentActive.endTick);
+      if (l.role === "harmony") return { ...l, notes: [...outside, ...built.harmonyNotes] };
+      if (l.role === "bass") return { ...l, notes: [...outside, ...built.bassNotes] };
+      if (l.role === "drums") return { ...l, notes: [...outside, ...built.drumNotes] };
+      if (l.role === "melody" && built.melodyNotes.length > 0) return { ...l, notes: [...outside, ...built.melodyNotes] };
+      return l;
+    }),
+  };
+
+  if (built.melodyNotes.length === 0) {
+    updated = generateMotifInSection(updated, nextSecSpec.id, {
+      contour: pSec.melodyContour ?? "arch",
+      density: pSec.melodyDensity ?? "lyrical",
+      seed: seed + 23,
+      velocity: pSec.arrangementStyle === "climax" ? 96 : 84,
+    });
+  }
+
+  return {
+    project: OmpProjectSchema.parse(updated),
+    focusSectionId: nextSecSpec.id,
+    reply: plan.reply,
+    appliedSummary: plan.appliedSummary,
+    recommendedPalette: plan.recommendedPalette,
+    recommendedReverb: plan.recommendedReverb,
     autoPlayMode: "section-loop",
   };
 }

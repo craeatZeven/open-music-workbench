@@ -9,6 +9,8 @@ import {
   HandoffStateSchema,
   OmpProjectSchema,
   analyzeProjectTheory,
+  applyLlmMusicDirectorPlan,
+  buildMusicDirectorCliPrompt,
   createDefaultOmpProject,
   evaluateBomAndBadges,
   exportProjectToMidi,
@@ -35,6 +37,12 @@ import {
   startDebouncedArdourWatcher,
   summarizeParsedArdourSession,
 } from "./ardour-watcher.js";
+import {
+  detectLocalCliAgents,
+  invokeLocalCliAgent,
+  type CliAgentProvider,
+  type CliAgentRunner,
+} from "./cli-agent.js";
 import {
   detectFfmpeg,
   measureEbur128WithFfmpeg,
@@ -66,6 +74,7 @@ export interface WorkbenchServerOptions {
   albumRootDir?: string;
   sessionToken?: string;
   ardourDebounceMs?: number;
+  cliAgentRunner?: CliAgentRunner;
 }
 
 let atomicSeq = 0;
@@ -1005,6 +1014,70 @@ export async function createWorkbenchServer(
       albumTrackCount: albumTracks.length,
       reproducibleZipGenerated: Boolean(built.reproducibleSourceZipBytes),
       zipSizeBytes: built.openPackageZipBytes.byteLength,
+    };
+  });
+
+  // ==================== LOCAL CLI AI MUSIC AGENT (ANTIGRAVITY `agy` / `claude`) ====================
+  app.get("/api/agent/cli/status", async () => {
+    const providers = await detectLocalCliAgents();
+    const defaultProvider =
+      providers.find((p) => p.provider === "agy" && p.installed)?.provider ??
+      providers.find((p) => p.installed)?.provider ??
+      null;
+    return {
+      ok: true,
+      providers,
+      defaultProvider,
+    };
+  });
+
+  app.post("/api/agent/cli", async (req, reply) => {
+    const body = (req.body as {
+      prompt?: string;
+      activeSectionId?: string;
+      provider?: CliAgentProvider;
+      model?: string;
+      seed?: number;
+      project?: unknown;
+    } | undefined) ?? {};
+
+    const userPrompt = (body.prompt ?? "").trim();
+    if (!userPrompt) {
+      return reply.code(400).send({ ok: false, errorCode: "invalid-request", message: "请输入作曲指令。" });
+    }
+
+    const provider: CliAgentProvider = body.provider === "claude" ? "claude" : "agy";
+    const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+    const project = body.project
+      ? OmpProjectSchema.parse(body.project)
+      : OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+    const activeSectionId = body.activeSectionId || project.sections[0]!.id;
+
+    const fullPrompt = buildMusicDirectorCliPrompt(project, activeSectionId, userPrompt);
+    const runner: CliAgentRunner = options.cliAgentRunner ?? invokeLocalCliAgent;
+    const cliResult = await runner({
+      provider,
+      prompt: fullPrompt,
+      model: body.model,
+    });
+
+    if (!cliResult.ok) {
+      return reply.code(200).send(cliResult);
+    }
+
+    const actionResult = applyLlmMusicDirectorPlan(
+      project,
+      activeSectionId,
+      cliResult.plan,
+      typeof body.seed === "number" ? body.seed : 1,
+    );
+
+    return {
+      ok: true,
+      provider: cliResult.provider,
+      durationMs: cliResult.durationMs,
+      plan: cliResult.plan,
+      result: actionResult,
     };
   });
 

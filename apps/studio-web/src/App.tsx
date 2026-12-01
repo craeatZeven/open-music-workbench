@@ -176,6 +176,11 @@ export function App() {
 
   // AI Music Agent Co-Pilot state
   const [agentTab, setAgentTab] = useState<"chat" | "tools">("chat");
+  const [agentEngine, setAgentEngine] = useState<"offline" | "agy" | "claude">("offline");
+  const [cliProviders, setCliProviders] = useState<
+    Array<{ provider: "agy" | "claude"; label: string; installed: boolean; hint: string }>
+  >([]);
+  const [agentBusy, setAgentBusy] = useState<boolean>(false);
   const [agentInput, setAgentInput] = useState<string>("");
   const [agentSeed, setAgentSeed] = useState<number>(1);
   const [agentMessages, setAgentMessages] = useState<AgentChatMessage[]>([
@@ -323,11 +328,19 @@ export function App() {
         setFfmpegAvailable(Boolean(ses.ffmpeg?.available));
         setFfmpegVersion(ses.ffmpeg?.versionLine ?? ses.ffmpeg?.installGuide ?? "");
 
-        const [projRes, bomRes, regRes] = await Promise.all([
+        const [projRes, bomRes, regRes, cliRes] = await Promise.all([
           fetch("/api/project"),
           fetch("/api/bom"),
           fetch("/api/registry"),
+          fetch("/api/agent/cli/status").catch(() => null),
         ]);
+        if (cliRes && cliRes.ok) {
+          const cd = await cliRes.json();
+          if (Array.isArray(cd.providers)) setCliProviders(cd.providers);
+          if (cd.defaultProvider === "agy" || cd.defaultProvider === "claude") {
+            setAgentEngine(cd.defaultProvider);
+          }
+        }
         if (projRes.ok && !sharedFromHash) {
           const pd = await projRes.json();
           setProject(pd.project);
@@ -478,34 +491,94 @@ export function App() {
     startPlayback("section-loop", updated, pal, card.recommendedReverb, activeBounds.section.id);
   }
 
-  // AI Music Agent Execution
-  function executeAgentPrompt(promptOverride?: string) {
-    if (handoff.compositionFrozen) return;
+  // AI Music Agent Execution (Local CLI Antigravity/Claude OR Built-in Offline Engine)
+  async function executeAgentPrompt(promptOverride?: string, forceOffline = false) {
+    if (handoff.compositionFrozen || agentBusy) return;
     const text = (promptOverride ?? agentInput).trim();
     if (!text) return;
     const nextSeed = agentSeed + 1;
     setAgentSeed(nextSeed);
     setAgentInput("");
 
-    const result = runMusicAgentPrompt(project, activeBounds.section.id, text, nextSeed);
-    const nextPal = result.recommendedPalette ?? soundPalette;
-    const nextRev = result.recommendedReverb ?? reverbMix;
-    const nextSec = result.focusSectionId ?? activeBounds.section.id;
+    const applyActionResult = (
+      result: ReturnType<typeof runMusicAgentPrompt>,
+      userAlreadyAppended: boolean,
+      engineBadge?: string,
+    ) => {
+      const nextPal = result.recommendedPalette ?? soundPalette;
+      const nextRev = result.recommendedReverb ?? reverbMix;
+      const nextSec = result.focusSectionId ?? activeBounds.section.id;
 
-    if (result.recommendedPalette) setSoundPalette(result.recommendedPalette);
-    if (result.recommendedReverb !== undefined) setReverbMix(result.recommendedReverb);
-    if (result.focusSectionId) setSelectedSectionId(result.focusSectionId);
-    setCanvasMode("roll");
-    void saveProjectToDisk(result.project);
+      if (result.recommendedPalette) setSoundPalette(result.recommendedPalette);
+      if (result.recommendedReverb !== undefined) setReverbMix(result.recommendedReverb);
+      if (result.focusSectionId) setSelectedSectionId(result.focusSectionId);
+      setCanvasMode("roll");
+      void saveProjectToDisk(result.project);
 
-    setAgentMessages((prev) => [
-      ...prev.slice(-8),
-      { id: `u-${Date.now()}`, role: "user", text },
-      { id: `a-${Date.now() + 1}`, role: "agent", text: result.reply },
-    ]);
-    showToast(`✨ AI 搭档：${result.appliedSummary}`);
-    if (result.autoPlayMode) {
-      startPlayback(result.autoPlayMode, result.project, nextPal, nextRev, nextSec);
+      const replyText = engineBadge ? `[${engineBadge}] ${result.reply}` : result.reply;
+      setAgentMessages((prev) => [
+        ...prev.slice(-10),
+        ...(userAlreadyAppended ? [] : [{ id: `u-${Date.now()}`, role: "user" as const, text }]),
+        { id: `a-${Date.now() + 1}`, role: "agent" as const, text: replyText },
+      ]);
+      showToast(`✨ AI 搭档：${result.appliedSummary}`);
+      if (result.autoPlayMode) {
+        startPlayback(result.autoPlayMode, result.project, nextPal, nextRev, nextSec);
+      }
+    };
+
+    const useCli = !forceOffline && Boolean(token) && (agentEngine === "agy" || agentEngine === "claude");
+    if (!useCli) {
+      const result = runMusicAgentPrompt(project, activeBounds.section.id, text, nextSeed);
+      applyActionResult(result, false);
+      return;
+    }
+
+    // Local Antigravity (`agy`) / Claude CLI mode
+    setAgentMessages((prev) => [...prev.slice(-10), { id: `u-${Date.now()}`, role: "user", text }]);
+    setAgentBusy(true);
+    try {
+      const res = await fetch("/api/agent/cli", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-OMP-Token": token,
+        },
+        body: JSON.stringify({
+          prompt: text,
+          activeSectionId: activeBounds.section.id,
+          provider: agentEngine,
+          seed: nextSeed,
+          project,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.result) {
+        const secs = typeof data.durationMs === "number" ? `${(data.durationMs / 1000).toFixed(1)}s` : "";
+        const badge =
+          agentEngine === "agy"
+            ? `反重力 agy${secs ? ` · ${secs}` : ""}`
+            : `Claude CLI${secs ? ` · ${secs}` : ""}`;
+        applyActionResult(data.result, true, badge);
+      } else {
+        const errMsg = data?.message || "本机 CLI 调用失败，可切换「⚡ 离线极速」继续创作。";
+        setAgentMessages((prev) => [
+          ...prev.slice(-10),
+          { id: `err-${Date.now()}`, role: "agent", text: `⚠️ ${errMsg}` },
+        ]);
+        showToast("⚠️ 本机 CLI 未就绪，请查看对话区提示");
+      }
+    } catch (err) {
+      setAgentMessages((prev) => [
+        ...prev.slice(-10),
+        {
+          id: `err-${Date.now()}`,
+          role: "agent",
+          text: `⚠️ 无法连接本机 CLI 桥接（${(err as Error).message}），已可切回「⚡ 离线极速」模式。`,
+        },
+      ]);
+    } finally {
+      setAgentBusy(false);
     }
   }
 
@@ -1870,6 +1943,16 @@ export function App() {
                         <div>{m.text}</div>
                       </div>
                     ))}
+                    {agentBusy && (
+                      <div className="agent-bubble">
+                        <div className="agent-bubble-meta">
+                          ✦ {agentEngine === "agy" ? "反重力 CLI (agy)" : "Claude CLI"}
+                        </div>
+                        <div style={{ color: "#fbbf24" }}>
+                          ⏳ 正在构思调式、和弦与旋律并写入卷帘...
+                        </div>
+                      </div>
+                    )}
                     <div ref={agentChatEndRef} />
                   </div>
                 </>
@@ -1981,10 +2064,10 @@ export function App() {
                     <button
                       key={promptSample}
                       className="q-chip"
-                      disabled={handoff.compositionFrozen}
+                      disabled={handoff.compositionFrozen || agentBusy}
                       onClick={() => {
                         setAgentTab("chat");
-                        executeAgentPrompt(promptSample);
+                        void executeAgentPrompt(promptSample);
                       }}
                     >
                       {promptSample}
@@ -1995,32 +2078,49 @@ export function App() {
                   <textarea
                     className="agent-textarea"
                     rows={2}
-                    placeholder="💬 直接对话下达指令：如“古风竹林配乐”“把和声变流动”“再安静一点”..."
+                    placeholder={
+                      agentEngine === "agy"
+                        ? "💬 用自然语言告诉反重力（免 Key）：如“像空洞骑士那样带孤独感的 3 段探索曲”..."
+                        : "💬 直接对话下达指令：如“古风竹林配乐”“把和声变流动”“再安静一点”..."
+                    }
                     value={agentInput}
-                    disabled={handoff.compositionFrozen}
+                    disabled={handoff.compositionFrozen || agentBusy}
                     onChange={(e) => setAgentInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         setAgentTab("chat");
-                        executeAgentPrompt();
+                        void executeAgentPrompt();
                       }
                     }}
                   />
                   <div className="agent-composer-foot">
-                    <span style={{ fontSize: 10.5, color: "var(--muted)" }}>
-                      Enter 发送 · 直接改谱可撤销
-                    </span>
+                    <select
+                      className="select"
+                      style={{ fontSize: 11, padding: "3px 7px", maxWidth: 175 }}
+                      value={agentEngine}
+                      disabled={agentBusy}
+                      title="切换 AI 作曲引擎（本机模式支持反重力 agy CLI 免 Key 直连）"
+                      onChange={(e) => setAgentEngine(e.target.value as "offline" | "agy" | "claude")}
+                    >
+                      {token && cliProviders.some((p) => p.provider === "agy" && p.installed) && (
+                        <option value="agy">🧠 反重力 CLI (agy)</option>
+                      )}
+                      {token && cliProviders.some((p) => p.provider === "claude" && p.installed) && (
+                        <option value="claude">🟣 Claude CLI</option>
+                      )}
+                      <option value="offline">⚡ 离线极速引擎</option>
+                    </select>
                     <button
                       className="btn btn-gold"
                       style={{ padding: "5px 12px", fontSize: 12 }}
-                      disabled={!agentInput.trim() || handoff.compositionFrozen}
+                      disabled={!agentInput.trim() || handoff.compositionFrozen || agentBusy}
                       onClick={() => {
                         setAgentTab("chat");
-                        executeAgentPrompt();
+                        void executeAgentPrompt();
                       }}
                     >
-                      发送指令 ↵
+                      {agentBusy ? "编曲中..." : "发送指令 ↵"}
                     </button>
                   </div>
                 </div>

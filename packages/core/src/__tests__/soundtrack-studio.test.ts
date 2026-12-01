@@ -4,9 +4,11 @@ import {
   MOTION_INSPIRATION_CARDS,
   addProjectSection,
   analyzeProjectTheory,
+  applyLlmMusicDirectorPlan,
   applyMotionCardToSection,
   applyRecipeToSection,
   buildMotionCardAuditionProject,
+  buildMusicDirectorCliPrompt,
   createDefaultOmpProject,
   decodeProjectFromShareToken,
   developSectionArrangement,
@@ -218,5 +220,71 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     );
     const withMi = runAgentDiagnosticAction(cleanMajor, "sec-intro", "inject-modal-interchange");
     expect(withMi.appliedSummary).toContain("Fm6");
+  });
+
+  it("builds context prompt and safely applies structured LLM Music Director plans", () => {
+    const base = createDefaultOmpProject();
+    const prompt = buildMusicDirectorCliPrompt(base, "sec-intro", "写一段空灵的绿径探索配乐");
+    expect(prompt).toContain("Open Music Studio");
+    expect(prompt).toContain("写一段空灵的绿径探索配乐");
+
+    const applied = applyLlmMusicDirectorPlan(base, "sec-intro", {
+      reply: "已为你写好两段绿径探索配乐，以 Em9 柔和钢琴铺底并搭配流动分解和弦。",
+      appliedSummary: "生成两段绿径探索配乐",
+      operation: "compose-sections",
+      title: "绿径微光 (Greenpath Echo)",
+      bpm: 86,
+      recommendedPalette: "felt-piano",
+      recommendedReverb: 0.62,
+      sections: [
+        {
+          name: "幽径苏醒",
+          kind: "Intro",
+          barCount: 4,
+          keyTonic: "E",
+          keyMode: "dorian",
+          chords: ["Em9", "Cmaj7", "Am9", "B7"],
+          arrangementStyle: "quiet",
+          melodyNotes: [
+            { step: 0, pitch: "B4", durationSteps: 4, velocity: 74 },
+            { step: 8, pitch: "E5", durationSteps: 4, velocity: 82 },
+            { step: 16, pitch: "F#5", durationSteps: 4, velocity: 80 },
+          ],
+        },
+        {
+          name: "林间风起",
+          kind: "Chorus",
+          barCount: 4,
+          keyTonic: "E",
+          keyMode: "dorian",
+          chords: ["Cmaj7", "D", "Em9", "Gmaj7"],
+          arrangementStyle: "flowing",
+          melodyContour: "arch",
+          melodyDensity: "lyrical",
+        },
+      ],
+    });
+
+    expect(applied.project.title).toBe("绿径微光 (Greenpath Echo)");
+    expect(applied.project.bpm).toBe(86);
+    expect(applied.project.sections).toHaveLength(2);
+    expect(applied.project.sections[0]?.keyTonic).toBe("E");
+    expect(applied.project.sections[0]?.keyMode).toBe("dorian");
+    expect(applied.project.chords.map((c) => c.symbol)).toEqual([
+      "Em9",
+      "Cmaj7",
+      "Am9",
+      "B7",
+      "Cmaj7",
+      "D",
+      "Em9",
+      "Gmaj7",
+    ]);
+    // Explicit notes in section 1 (B4=71, E5=76, F#5=78) + generated motif in section 2
+    const melMidis = applied.project.layers.find((l) => l.role === "melody")!.notes.map((n) => n.midi);
+    expect(melMidis).toContain(71);
+    expect(melMidis).toContain(76);
+    expect(melMidis).toContain(78);
+    expect(melMidis.length).toBeGreaterThan(6);
   });
 });
