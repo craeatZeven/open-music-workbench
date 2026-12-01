@@ -9,6 +9,8 @@ import {
   applyRecipeToSection,
   buildMotionCardAuditionProject,
   buildMusicDirectorCliPrompt,
+  buildPlainRecipeSummary,
+  computeSectionContentHash,
   createDefaultOmpProject,
   decodeProjectFromShareToken,
   developSectionArrangement,
@@ -18,9 +20,13 @@ import {
   generateMotifInSection,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
+  quickComposeFromIdea,
+  regenerateSingleSection,
   removeProjectSection,
   runAgentDiagnosticAction,
   runMusicAgentPrompt,
+  shiftProjectEnergy,
+  shiftProjectMood,
   updateProjectSection,
 } from "../index.js";
 
@@ -286,5 +292,38 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     expect(melMidis).toContain(76);
     expect(melMidis).toContain(78);
     expect(melMidis.length).toBeGreaterThan(6);
+  });
+
+  it("supports Quick Mode one-click compose, sectionLocks protection, mood/energy shifts & 4-row recipe", () => {
+    const base = createDefaultOmpProject();
+    const composed = quickComposeFromIdea(base, "迷雾森林奇幻探索", 3);
+    expect(composed.project.sections.length).toBeGreaterThanOrEqual(2);
+    expect(composed.plainReason.length).toBeGreaterThan(10);
+
+    // Lock section 0 (simulating Expert Mode hand-edit) and shift mood brighter
+    const lockedId = composed.project.sections[0]!.id;
+    const hashBefore = computeSectionContentHash(composed.project, lockedId);
+    const shifted = shiftProjectMood(composed.project, "brighter", new Set([lockedId]), 7);
+    expect(shifted.skippedLockedIds).toEqual([lockedId]);
+    expect(computeSectionContentHash(shifted.project, lockedId)).toBe(hashBefore);
+    expect(shifted.changedSectionIds.length).toBe(composed.project.sections.length - 1);
+
+    // Shift energy calmer -> lowers BPM & mutes drums while preserving locked section notes
+    const calmer = shiftProjectEnergy(shifted.project, "calmer", new Set([lockedId]));
+    expect(calmer.project.bpm).toBeLessThan(shifted.project.bpm);
+    expect(calmer.project.layers.find((l) => l.role === "drums")?.muted).toBe(true);
+    expect(computeSectionContentHash(calmer.project, lockedId)).toBe(hashBefore);
+
+    // Single section regeneration updates only the target section
+    const targetSecId = composed.project.sections[1]!.id;
+    const sec0Before = computeSectionContentHash(calmer.project, lockedId);
+    const regened = regenerateSingleSection(calmer.project, targetSecId, 11);
+    expect(computeSectionContentHash(regened.project, lockedId)).toBe(sec0Before);
+
+    // 4-row transparent human recipe summary
+    const rows = buildPlainRecipeSummary(regened.project, "柔和钢琴", 0.45, composed.autoFixedAvoidCount);
+    expect(rows).toHaveLength(4);
+    expect(rows.map((r) => r.key)).toEqual(["structure", "color", "ensemble", "polish"]);
+    expect(rows[3]?.plainValue).toContain("零版权可商用");
   });
 });

@@ -75,7 +75,7 @@ function midiToFreq(midi: number): number {
 /**
  * Pure algorithmic stereo concert-hall impulse response (zero external audio files, 100% MIT).
  */
-function getProceduralReverbBuffer(ctx: AudioContext): AudioBuffer {
+function getProceduralReverbBuffer(ctx: BaseAudioContext): AudioBuffer {
   if (reverbBufferCache && reverbCacheSampleRate === ctx.sampleRate) {
     return reverbBufferCache;
   }
@@ -100,31 +100,45 @@ function getProceduralReverbBuffer(ctx: AudioContext): AudioBuffer {
   return buffer;
 }
 
-function createMasterBus(ctx: AudioContext, reverbMix: number): { input: GainNode } {
+function createMasterBus(
+  ctx: BaseAudioContext,
+  reverbMix: number,
+  dest: AudioNode = ctx.destination,
+): { input: GainNode } {
+  const now = ctx.currentTime;
   const input = ctx.createGain();
-  input.gain.setValueAtTime(0.92, ctx.currentTime);
+  input.gain.setValueAtTime(0.88, now);
+
+  // Soft-knee limiter protects both live playback and offline WAV export from clipping
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.setValueAtTime(-6, now);
+  limiter.knee.setValueAtTime(6, now);
+  limiter.ratio.setValueAtTime(12, now);
+  limiter.attack.setValueAtTime(0.003, now);
+  limiter.release.setValueAtTime(0.14, now);
+  limiter.connect(dest);
 
   const clampedWet = Math.max(0, Math.min(0.75, reverbMix));
   const dry = ctx.createGain();
-  dry.gain.setValueAtTime(1 - clampedWet * 0.35, ctx.currentTime);
-  input.connect(dry).connect(ctx.destination);
+  dry.gain.setValueAtTime(1 - clampedWet * 0.35, now);
+  input.connect(dry).connect(limiter);
 
   if (clampedWet > 0.01) {
     const convolver = ctx.createConvolver();
     convolver.buffer = getProceduralReverbBuffer(ctx);
     const wetFilter = ctx.createBiquadFilter();
     wetFilter.type = "lowpass";
-    wetFilter.frequency.setValueAtTime(2500, ctx.currentTime);
+    wetFilter.frequency.setValueAtTime(2500, now);
     const wet = ctx.createGain();
-    wet.gain.setValueAtTime(clampedWet * 0.6, ctx.currentTime);
-    input.connect(convolver).connect(wetFilter).connect(wet).connect(ctx.destination);
+    wet.gain.setValueAtTime(clampedWet * 0.6, now);
+    input.connect(convolver).connect(wetFilter).connect(wet).connect(limiter);
   }
 
   return { input };
 }
 
 function scheduleVoice(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   dest: AudioNode,
   params: {
     midi: number;
@@ -388,6 +402,82 @@ export function playPreviewNote(
   });
 }
 
+function computeProjectTotalTicks(project: OmpProject): number {
+  return project.sections.reduce((sum, s) => {
+    const beats = s.timeSignature[0] * (4 / s.timeSignature[1]);
+    return sum + Math.round(project.ppq * beats) * s.barCount;
+  }, 0);
+}
+
+/**
+ * Shared pass scheduler used by both real-time WebAudio preview and OfflineAudioContext WAV export.
+ */
+function scheduleProjectPass(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  project: OmpProject,
+  params: {
+    passStartSec: number;
+    rangeStart: number;
+    rangeEnd: number;
+    palette: SoundPalette;
+  },
+): void {
+  const { passStartSec, rangeStart, rangeEnd, palette } = params;
+  const tickToSec = (tick: number) => (tick / project.ppq) * (60 / project.bpm);
+  const drumsLayer = project.layers.find((l) => l.role === "drums");
+  const bassLayer = project.layers.find((l) => l.role === "bass");
+  const harmonyLayer = project.layers.find((l) => l.role === "harmony");
+  const melodyLayer = project.layers.find((l) => l.role === "melody");
+
+  const scheduleLayerNotes = (layer: typeof drumsLayer, role: LayerRole) => {
+    if (!layer || layer.muted) return;
+    for (const n of layer.notes) {
+      if (n.startTick < rangeStart || n.startTick >= rangeEnd) continue;
+      const t0 = passStartSec + tickToSec(n.startTick - rangeStart);
+      const clippedTicks = Math.min(n.durationTicks, rangeEnd - n.startTick);
+      scheduleVoice(ctx, dest, {
+        midi: n.midi,
+        role,
+        startTime: t0,
+        durationSec: tickToSec(clippedTicks) * 0.94,
+        velocity: n.velocity,
+        palette,
+      });
+    }
+  };
+
+  scheduleLayerNotes(drumsLayer, "drums");
+  scheduleLayerNotes(bassLayer, "bass");
+  scheduleLayerNotes(melodyLayer, "melody");
+
+  if (!harmonyLayer || !harmonyLayer.muted) {
+    const explicitHarmony = (harmonyLayer?.notes ?? []).filter(
+      (n) => n.startTick >= rangeStart && n.startTick < rangeEnd,
+    );
+    if (explicitHarmony.length > 0) {
+      scheduleLayerNotes(harmonyLayer, "harmony");
+    } else {
+      for (const ch of project.chords) {
+        if (ch.startTick < rangeStart || ch.startTick >= rangeEnd) continue;
+        const midiList = getChordPreviewMidiNotes(ch.symbol);
+        const t0 = passStartSec + tickToSec(ch.startTick - rangeStart);
+        const dur = tickToSec(Math.min(ch.durationTicks, rangeEnd - ch.startTick)) * 0.94;
+        midiList.forEach((midi: number) => {
+          scheduleVoice(ctx, dest, {
+            midi,
+            role: "harmony",
+            startTime: t0,
+            durationSec: dur,
+            velocity: 74,
+            palette,
+          });
+        });
+      }
+    }
+  }
+}
+
 export function playProjectWebPreview(
   project: OmpProject,
   onTickUpdateOrOptions?: ((tick: number) => void) | WebPreviewOptions,
@@ -404,71 +494,21 @@ export function playProjectWebPreview(
   const reverbMix = opts.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
   const bus = createMasterBus(ctx, reverbMix);
 
-  const totalTicks = project.sections.reduce((sum, s) => {
-    const beats = s.timeSignature[0] * (4 / s.timeSignature[1]);
-    return sum + Math.round(project.ppq * beats) * s.barCount;
-  }, 0);
-
+  const totalTicks = computeProjectTotalTicks(project);
   const rangeStart = Math.max(0, opts.startTick ?? 0);
   const rangeEnd = Math.min(totalTicks, opts.endTick ?? totalTicks);
   const rangeTicks = Math.max(project.ppq, rangeEnd - rangeStart);
   const tickToSec = (tick: number) => (tick / project.ppq) * (60 / project.bpm);
   const rangeSec = tickToSec(rangeTicks);
 
-  const drumsLayer = project.layers.find((l) => l.role === "drums");
-  const bassLayer = project.layers.find((l) => l.role === "bass");
-  const harmonyLayer = project.layers.find((l) => l.role === "harmony");
-  const melodyLayer = project.layers.find((l) => l.role === "melody");
-
   const schedulePass = (passWallStart: number) => {
     if (!activeCtx || activeCtx !== ctx) return;
-
-    const scheduleLayerNotes = (layer: typeof drumsLayer, role: LayerRole) => {
-      if (!layer || layer.muted) return;
-      for (const n of layer.notes) {
-        if (n.startTick < rangeStart || n.startTick >= rangeEnd) continue;
-        const t0 = passWallStart + tickToSec(n.startTick - rangeStart);
-        const clippedTicks = Math.min(n.durationTicks, rangeEnd - n.startTick);
-        scheduleVoice(ctx, bus.input, {
-          midi: n.midi,
-          role,
-          startTime: t0,
-          durationSec: tickToSec(clippedTicks) * 0.94,
-          velocity: n.velocity,
-          palette,
-        });
-      }
-    };
-
-    scheduleLayerNotes(drumsLayer, "drums");
-    scheduleLayerNotes(bassLayer, "bass");
-    scheduleLayerNotes(melodyLayer, "melody");
-
-    if (!harmonyLayer || !harmonyLayer.muted) {
-      const explicitHarmony = (harmonyLayer?.notes ?? []).filter(
-        (n) => n.startTick >= rangeStart && n.startTick < rangeEnd,
-      );
-      if (explicitHarmony.length > 0) {
-        scheduleLayerNotes(harmonyLayer, "harmony");
-      } else {
-        for (const ch of project.chords) {
-          if (ch.startTick < rangeStart || ch.startTick >= rangeEnd) continue;
-          const midiList = getChordPreviewMidiNotes(ch.symbol);
-          const t0 = passWallStart + tickToSec(ch.startTick - rangeStart);
-          const dur = tickToSec(Math.min(ch.durationTicks, rangeEnd - ch.startTick)) * 0.94;
-          midiList.forEach((midi: number) => {
-            scheduleVoice(ctx, bus.input, {
-              midi,
-              role: "harmony",
-              startTime: t0,
-              durationSec: dur,
-              velocity: 74,
-              palette,
-            });
-          });
-        }
-      }
-    }
+    scheduleProjectPass(ctx, bus.input, project, {
+      passStartSec: passWallStart,
+      rangeStart,
+      rangeEnd,
+      palette,
+    });
 
     if (opts.loop) {
       const nextStart = passWallStart + rangeSec;
@@ -503,4 +543,162 @@ export function playProjectWebPreview(
     }
   }, 36);
   stopTimers.push(intervalId);
+}
+
+/**
+ * Pure 16-bit PCM Stereo WAV encoder (zero external dependencies).
+ */
+export function encodeStereoPcm16Wav(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate: number,
+): Uint8Array {
+  const frames = Math.min(left.length, right.length);
+  const dataSize = frames * 4;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 2, true); // stereo
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 4, true);
+  view.setUint16(32, 4, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < frames; i++) {
+    const l = Math.max(-1, Math.min(1, left[i] ?? 0));
+    const r = Math.max(-1, Math.min(1, right[i] ?? 0));
+    view.setInt16(offset, l < 0 ? Math.round(l * 0x8000) : Math.round(l * 0x7fff), true);
+    view.setInt16(offset + 2, r < 0 ? Math.round(r * 0x8000) : Math.round(r * 0x7fff), true);
+    offset += 4;
+  }
+
+  return new Uint8Array(buf);
+}
+
+/**
+ * Renders the full `OmpProject` offline via `OfflineAudioContext` using the exact same synth,
+ * concert-hall reverb, and soft limiter as live preview, then peak-normalizes to -1 dBFS.
+ *
+ * When `seamlessLoop` is true, renders two back-to-back passes and extracts the second pass
+ * so the reverb & release tail from pass 1 wraps seamlessly into beat 1 (ideal for game BGM).
+ */
+export async function renderProjectToWavBytes(
+  project: OmpProject,
+  options?: {
+    soundPalette?: SoundPalette;
+    reverbMix?: number;
+    seamlessLoop?: boolean;
+    sampleRate?: number;
+    onProgress?: (label: string) => void;
+  },
+): Promise<{ wavBytes: Uint8Array; durationSec: number; peakDbfs: number }> {
+  const sampleRate = options?.sampleRate ?? 48000;
+  const palette: SoundPalette = options?.soundPalette ?? "felt-piano";
+  const reverbMix = options?.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
+  const seamlessLoop = Boolean(options?.seamlessLoop);
+
+  const totalTicks = computeProjectTotalTicks(project);
+  const rangeSec = Math.max(1, (totalTicks / project.ppq) * (60 / Math.max(20, project.bpm)));
+  const tailSec = 2.8; // Covers 0.5s instrument release + 2.2s hall reverb tail + margin
+  const renderSec = seamlessLoop ? rangeSec * 2 + 0.08 : rangeSec + tailSec;
+  const totalFrames = Math.ceil(renderSec * sampleRate);
+
+  options?.onProgress?.(seamlessLoop ? "正在离线渲染双遍无缝循环音频..." : "正在离线渲染立体声母带...");
+
+  const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
+  const bus = createMasterBus(offline, reverbMix);
+
+  scheduleProjectPass(offline, bus.input, project, {
+    passStartSec: 0,
+    rangeStart: 0,
+    rangeEnd: totalTicks,
+    palette,
+  });
+
+  if (seamlessLoop) {
+    scheduleProjectPass(offline, bus.input, project, {
+      passStartSec: rangeSec,
+      rangeStart: 0,
+      rangeEnd: totalTicks,
+      palette,
+    });
+  }
+
+  const rendered = await offline.startRendering();
+  options?.onProgress?.("正在进行 -1 dBFS 防削波归一化与 WAV 封装...");
+
+  const rawLeft = rendered.getChannelData(0);
+  const rawRight = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rawLeft;
+
+  let outLeft: Float32Array;
+  let outRight: Float32Array;
+
+  if (seamlessLoop) {
+    const startFrame = Math.floor(rangeSec * sampleRate);
+    const loopFrames = Math.min(Math.floor(rangeSec * sampleRate), rawLeft.length - startFrame);
+    outLeft = rawLeft.slice(startFrame, startFrame + loopFrames);
+    outRight = rawRight.slice(startFrame, startFrame + loopFrames);
+    // Tiny 3ms boundary micro-fade to guarantee zero sample discontinuity at loop point
+    const microFade = Math.min(Math.floor(sampleRate * 0.003), Math.floor(loopFrames / 8));
+    for (let i = 0; i < microFade; i++) {
+      const g = i / microFade;
+      outLeft[i] = (outLeft[i] ?? 0) * g;
+      outRight[i] = (outRight[i] ?? 0) * g;
+      const tailIdx = loopFrames - 1 - i;
+      outLeft[tailIdx] = (outLeft[tailIdx] ?? 0) * g;
+      outRight[tailIdx] = (outRight[tailIdx] ?? 0) * g;
+    }
+  } else {
+    outLeft = rawLeft.slice();
+    outRight = rawRight.slice();
+    // 50ms linear fade-out at end of reverb tail to prevent any click
+    const fadeFrames = Math.min(Math.floor(sampleRate * 0.05), outLeft.length);
+    const startFade = outLeft.length - fadeFrames;
+    for (let i = 0; i < fadeFrames; i++) {
+      const g = 1 - i / fadeFrames;
+      outLeft[startFade + i] = (outLeft[startFade + i] ?? 0) * g;
+      outRight[startFade + i] = (outRight[startFade + i] ?? 0) * g;
+    }
+  }
+
+  // Peak normalize to -1 dBFS (0.89125)
+  let maxPeak = 0;
+  for (let i = 0; i < outLeft.length; i++) {
+    const a = Math.abs(outLeft[i] ?? 0);
+    const b = Math.abs(outRight[i] ?? 0);
+    if (a > maxPeak) maxPeak = a;
+    if (b > maxPeak) maxPeak = b;
+  }
+
+  const targetPeak = 0.89125; // -1 dBFS
+  if (maxPeak > 0.0001) {
+    const gain = Math.min(4.0, targetPeak / maxPeak);
+    for (let i = 0; i < outLeft.length; i++) {
+      outLeft[i] = (outLeft[i] ?? 0) * gain;
+      outRight[i] = (outRight[i] ?? 0) * gain;
+    }
+  }
+
+  const finalPeak = maxPeak > 0.0001 ? Math.min(targetPeak, maxPeak * Math.min(4.0, targetPeak / maxPeak)) : 0;
+  const peakDbfs = finalPeak > 0 ? Math.round(20 * Math.log10(finalPeak) * 10) / 10 : -96;
+  const wavBytes = encodeStereoPcm16Wav(outLeft, outRight, sampleRate);
+
+  return {
+    wavBytes,
+    durationSec: outLeft.length / sampleRate,
+    peakDbfs,
+  };
 }

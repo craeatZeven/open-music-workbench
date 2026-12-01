@@ -9,6 +9,7 @@ import {
   applyMotionCardToSection,
   applyRecipeToSection,
   buildMotionCardAuditionProject,
+  computeSectionContentHash,
   createDefaultOmpProject,
   decodeProjectFromShareToken,
   developSectionArrangement,
@@ -21,9 +22,13 @@ import {
   getAllSectionTickBounds,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
+  quickComposeFromIdea,
+  regenerateSingleSection,
   removeProjectSection,
   runAgentDiagnosticAction,
   runMusicAgentPrompt,
+  shiftProjectEnergy,
+  shiftProjectMood,
   updateProjectSection,
   type AgentDiagnosticActionId,
   type AnalyzedNote,
@@ -46,12 +51,16 @@ import {
   SOUND_PALETTE_META,
   playPreviewNote,
   playProjectWebPreview,
+  renderProjectToWavBytes,
   stopWebPreview,
   type SoundPalette,
 } from "./audio-engine.js";
+import { QuickStudio } from "./quick/QuickStudio.js";
 
 type ActiveTab = "compose" | "bom" | "qc" | "showcase";
 type PlayScope = "full" | "section-loop" | "full-loop";
+type StudioMode = "quick" | "expert";
+const STUDIO_MODE_STORAGE_KEY = "omp:studio-mode:v1";
 
 interface AgentChatMessage {
   id: string;
@@ -144,6 +153,26 @@ function formatSeconds(sec: number): string {
 }
 
 export function App() {
+  const [studioMode, setStudioMode] = useState<StudioMode>(() => {
+    try {
+      if (window.location.hash && window.location.hash.includes("omp=")) return "quick";
+      const saved = window.localStorage.getItem(STUDIO_MODE_STORAGE_KEY);
+      if (saved === "expert" || saved === "quick") return saved;
+    } catch {
+      // ignore
+    }
+    return "quick";
+  });
+  const [sectionLocks, setSectionLocks] = useState<Record<string, string>>({});
+  const [autoFixedAvoidCount, setAutoFixedAvoidCount] = useState<number>(0);
+  const [lastPlainReason, setLastPlainReason] = useState<string | null>(null);
+  const [lastQuickIdea, setLastQuickIdea] = useState<string>("治愈温暖的三段式钢琴探索曲");
+  const [lastSkippedLockedNotice, setLastSkippedLockedNotice] = useState<{
+    count: number;
+    retryAction: () => void;
+  } | null>(null);
+  const [wavExportProgress, setWavExportProgress] = useState<string | null>(null);
+
   const [tab, setTab] = useState<ActiveTab>("compose");
   const [workspaceMode, setWorkspaceMode] = useState<GenreWorkspaceMode>("soundtrack");
   const [canvasMode, setCanvasMode] = useState<"roll" | "cards">("roll");
@@ -601,9 +630,221 @@ export function App() {
     }
   }
 
+  const lockedSectionIds = useMemo(() => {
+    const activeSet = new Set<string>();
+    for (const sec of project.sections) {
+      if (sectionLocks[sec.id]) activeSet.add(sec.id);
+    }
+    return activeSet;
+  }, [project.sections, sectionLocks]);
+
+  function switchStudioMode(nextMode: StudioMode) {
+    setStudioMode(nextMode);
+    setOpenMenu(null);
+    if (nextMode === "expert") setTab("compose");
+    try {
+      window.localStorage.setItem(STUDIO_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // ignore
+    }
+  }
+
+  function markSectionHandEdited(nextProject: OmpProject, sectionId: string) {
+    if (studioMode !== "expert") return;
+    const hash = computeSectionContentHash(nextProject, sectionId);
+    if (!hash) return;
+    setSectionLocks((prev) => ({ ...prev, [sectionId]: hash }));
+  }
+
+  async function handleExportWav(seamlessLoop: boolean) {
+    if (wavExportProgress) return;
+    setOpenMenu(null);
+    setWavExportProgress(seamlessLoop ? "渲染无缝循环 WAV..." : "渲染立体声 WAV...");
+    try {
+      const { wavBytes, durationSec, peakDbfs } = await renderProjectToWavBytes(project, {
+        soundPalette,
+        reverbMix,
+        seamlessLoop,
+        onProgress: (stage) => setWavExportProgress(stage),
+      });
+      const safeTitle = (project.title || "open-music")
+        .replace(/[\\/:*?"<>|\s]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 36);
+      const palLabel = SOUND_PALETTE_META[soundPalette].shortLabel;
+      const suffix = seamlessLoop ? "_seamless-loop" : "";
+      const fileName = `${safeTitle || "open-music"}_${palLabel}_${Math.round(project.bpm)}bpm${suffix}.wav`;
+      triggerBrowserDownload(fileName, wavBytes, "audio/wav");
+      showToast(
+        `📥 已导出 ${seamlessLoop ? "无缝循环 " : ""}WAV（${durationSec.toFixed(1)}s · 峰值 ${peakDbfs} dBFS）`,
+      );
+    } catch (err) {
+      showToast(`⚠️ WAV 导出失败：${(err as Error).message}`);
+    } finally {
+      setWavExportProgress(null);
+    }
+  }
+
+  async function handleQuickGenerateIdea(ideaText: string) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    const trimmed = ideaText.trim();
+    if (!trimmed) return;
+    setLastQuickIdea(trimmed);
+    setLastSkippedLockedNotice(null);
+    const nextSeed = agentSeed + 1;
+    setAgentSeed(nextSeed);
+
+    const useCli = Boolean(token) && (agentEngine === "agy" || agentEngine === "claude");
+    if (useCli) {
+      await executeAgentPrompt(trimmed, false);
+      setSectionLocks({});
+      setLastPlainReason(`已由 ${agentEngine === "agy" ? "反重力 CLI" : "Claude CLI"} 按标准流程生成新曲。`);
+      return;
+    }
+
+    const res = quickComposeFromIdea(project, trimmed, nextSeed);
+    const nextPal = res.recommendedPalette ?? soundPalette;
+    const nextRev = res.recommendedReverb ?? reverbMix;
+    if (res.recommendedPalette) setSoundPalette(res.recommendedPalette);
+    if (res.recommendedReverb !== undefined) setReverbMix(res.recommendedReverb);
+    if (res.focusSectionId) setSelectedSectionId(res.focusSectionId);
+    setSectionLocks({});
+    setAutoFixedAvoidCount(res.autoFixedAvoidCount);
+    setLastPlainReason(res.plainReason);
+    void saveProjectToDisk(res.project);
+    showToast(`✨ 一键成曲完成：${res.appliedSummary}`);
+    startPlayback("full", res.project, nextPal, nextRev, res.focusSectionId ?? res.project.sections[0]?.id);
+  }
+
+  function handleQuickRerollAll(forceIncludeLocked = false) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    const nextSeed = agentSeed + 1;
+    setAgentSeed(nextSeed);
+
+    if (!forceIncludeLocked && lockedSectionIds.size > 0) {
+      // Regenerate every unlocked section while preserving Expert hand-edited sections
+      let updated = project;
+      let changedCount = 0;
+      project.sections.forEach((sec, idx) => {
+        if (lockedSectionIds.has(sec.id)) return;
+        updated = regenerateSingleSection(updated, sec.id, nextSeed + idx * 5).project;
+        changedCount += 1;
+      });
+      setLastSkippedLockedNotice({
+        count: lockedSectionIds.size,
+        retryAction: () => handleQuickRerollAll(true),
+      });
+      if (changedCount === 0) {
+        showToast("🔒 所有段落均处于精修保护状态，点提示条可选择重写");
+        return;
+      }
+      setLastPlainReason(`已为你换了一版全新旋律演绎（保留了 ${lockedSectionIds.size} 段你精修过的内容）。`);
+      void saveProjectToDisk(updated);
+      showToast("🎲 已换一版（精修段已保留）");
+      startPlayback("full", updated);
+      return;
+    }
+
+    setLastSkippedLockedNotice(null);
+    const res = quickComposeFromIdea(project, lastQuickIdea, nextSeed);
+    const nextPal = res.recommendedPalette ?? soundPalette;
+    const nextRev = res.recommendedReverb ?? reverbMix;
+    if (res.recommendedPalette) setSoundPalette(res.recommendedPalette);
+    if (res.recommendedReverb !== undefined) setReverbMix(res.recommendedReverb);
+    if (res.focusSectionId) setSelectedSectionId(res.focusSectionId);
+    setSectionLocks({});
+    setAutoFixedAvoidCount(res.autoFixedAvoidCount);
+    setLastPlainReason(res.plainReason);
+    void saveProjectToDisk(res.project);
+    showToast("🎲 已重新生成一版完整曲目");
+    startPlayback("full", res.project, nextPal, nextRev, res.focusSectionId ?? res.project.sections[0]?.id);
+  }
+
+  function handleQuickShiftMood(direction: "brighter" | "darker", forceIncludeLocked = false) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    const nextSeed = agentSeed + 1;
+    setAgentSeed(nextSeed);
+    const locksToUse = forceIncludeLocked ? new Set<string>() : lockedSectionIds;
+    const outcome = shiftProjectMood(project, direction, locksToUse, nextSeed);
+    if (forceIncludeLocked) setSectionLocks({});
+
+    if (outcome.skippedLockedIds.length > 0) {
+      setLastSkippedLockedNotice({
+        count: outcome.skippedLockedIds.length,
+        retryAction: () => handleQuickShiftMood(direction, true),
+      });
+    } else {
+      setLastSkippedLockedNotice(null);
+    }
+
+    if (outcome.changedSectionIds.length === 0) {
+      showToast("🔒 段落处于精修保护状态，未改写音符");
+      return;
+    }
+    setLastPlainReason(outcome.summary);
+    void saveProjectToDisk(outcome.project);
+    showToast(`🎨 ${outcome.summary}`);
+    startPlayback("full", outcome.project);
+  }
+
+  function handleQuickShiftEnergy(direction: "calmer" | "intense", forceIncludeLocked = false) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    const locksToUse = forceIncludeLocked ? new Set<string>() : lockedSectionIds;
+    const outcome = shiftProjectEnergy(project, direction, locksToUse);
+    if (forceIncludeLocked) setSectionLocks({});
+
+    if (outcome.skippedLockedIds.length > 0) {
+      setLastSkippedLockedNotice({
+        count: outcome.skippedLockedIds.length,
+        retryAction: () => handleQuickShiftEnergy(direction, true),
+      });
+    } else {
+      setLastSkippedLockedNotice(null);
+    }
+
+    const nextRev = outcome.recommendedReverb ?? reverbMix;
+    if (outcome.recommendedReverb !== undefined) setReverbMix(outcome.recommendedReverb);
+    setLastPlainReason(outcome.summary);
+    void saveProjectToDisk(outcome.project);
+    showToast(`⚡ ${outcome.summary}`);
+    startPlayback("full", outcome.project, soundPalette, nextRev);
+  }
+
+  function handleQuickRegenerateSection(sectionId: string) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    const nextSeed = agentSeed + 1;
+    setAgentSeed(nextSeed);
+    const { project: updated, sectionName } = regenerateSingleSection(project, sectionId, nextSeed);
+    setSectionLocks((prev) => {
+      const copy = { ...prev };
+      delete copy[sectionId];
+      return copy;
+    });
+    setLastSkippedLockedNotice(null);
+    setSelectedSectionId(sectionId);
+    setLastPlainReason(`已单独重做「${sectionName}」的主旋律，其他段落原样保留。`);
+    void saveProjectToDisk(updated);
+    showToast(`🎲 已重做「${sectionName}」`);
+    startPlayback("section-loop", updated, soundPalette, reverbMix, sectionId);
+  }
+
+  function handleQuickSelectPalette(nextPal: SoundPalette) {
+    const nextRev = SOUND_PALETTE_META[nextPal].defaultReverb;
+    setSoundPalette(nextPal);
+    setReverbMix(nextRev);
+    showToast(`🎹 已切换音色：${SOUND_PALETTE_META[nextPal].shortLabel}`);
+    startPlayback("section-loop", project, nextPal, nextRev, project.sections[0]?.id);
+  }
+
+  function handleQuickPlaySection(sectionId: string) {
+    setSelectedSectionId(sectionId);
+    startPlayback("section-loop", project, soundPalette, reverbMix, sectionId);
+  }
+
   function handleQuickDevelop(action: SectionDevelopmentAction, label: string) {
     if (handoff.compositionFrozen) return;
     const updated = developSectionArrangement(project, activeBounds.section.id, action);
+    markSectionHandEdited(updated, activeBounds.section.id);
     void saveProjectToDisk(updated);
     showToast(`✓ ${label}`);
     startPlayback("section-loop", updated);
@@ -619,6 +860,7 @@ export function App() {
       seed: nextSeed,
       velocity: brushVelocity,
     });
+    markSectionHandEdited(updated, activeBounds.section.id);
     setActiveLayerRole("melody");
     setCanvasMode("roll");
     void saveProjectToDisk(updated);
@@ -649,6 +891,7 @@ export function App() {
   ) {
     if (handoff.compositionFrozen) return;
     const updated = updateProjectSection(project, activeBounds.section.id, patch);
+    markSectionHandEdited(updated, activeBounds.section.id);
     void saveProjectToDisk(updated);
   }
 
@@ -686,6 +929,7 @@ export function App() {
       ...project,
       chords: project.chords.map((c) => (c.id === chordId ? { ...c, symbol } : c)),
     };
+    markSectionHandEdited(next, activeBounds.section.id);
     void saveProjectToDisk(next);
   }
 
@@ -738,6 +982,7 @@ export function App() {
         l.role === activeLayerRole ? { ...l, notes: updatedNotes } : l,
       ),
     };
+    markSectionHandEdited(next, activeBounds.section.id);
     void saveProjectToDisk(next);
   }
 
@@ -1014,46 +1259,64 @@ export function App() {
 
   return (
     <div className="studio-shell" onClick={() => openMenu && setOpenMenu(null)}>
-      {/* Top 4-Stage Natural Music Workflow Bar */}
+      {/* Top Dual-Mode Header: Quick Studio ↔ Expert 4-Stage Workbench */}
       <header className="stage-bar">
         <div className="brand-wrap">
           <i className="brand-dot" />
           <span className="brand-title">Open Music Studio</span>
-          <input
-            className="song-title-input"
-            value={project.title}
-            disabled={handoff.compositionFrozen}
-            onChange={(e) => void saveProjectToDisk({ ...project, title: e.target.value })}
-            title="点击修改曲目名称"
-          />
+          <div className="mode-switch" title="在一键成曲与专业精修之间无缝切换，共享同一份乐谱与撤销栈">
+            <button
+              className={`mode-switch-btn ${studioMode === "quick" ? "active" : ""}`}
+              onClick={() => switchStudioMode("quick")}
+            >
+              ✨ 一键成曲
+            </button>
+            <button
+              className={`mode-switch-btn ${studioMode === "expert" ? "active" : ""}`}
+              onClick={() => switchStudioMode("expert")}
+            >
+              🎚️ 专业精修
+            </button>
+          </div>
+          {studioMode === "expert" && (
+            <input
+              className="song-title-input"
+              value={project.title}
+              disabled={handoff.compositionFrozen}
+              onChange={(e) => void saveProjectToDisk({ ...project, title: e.target.value })}
+              title="点击修改曲目名称"
+            />
+          )}
         </div>
 
-        <nav className="stage-pills">
-          <button
-            className={`stage-btn ${tab === "compose" ? "active" : ""}`}
-            onClick={() => setTab("compose")}
-          >
-            <i className="stage-num">1</i> 灵感与作曲
-          </button>
-          <button
-            className={`stage-btn ${tab === "bom" ? "active" : ""}`}
-            onClick={() => setTab("bom")}
-          >
-            <i className="stage-num">2</i> 真音色与版权
-          </button>
-          <button
-            className={`stage-btn ${tab === "qc" ? "active" : ""}`}
-            onClick={() => setTab("qc")}
-          >
-            <i className="stage-num">3</i> 母带体检
-          </button>
-          <button
-            className={`stage-btn ${tab === "showcase" ? "active" : ""}`}
-            onClick={() => setTab("showcase")}
-          >
-            <i className="stage-num">4</i> 作品展厅
-          </button>
-        </nav>
+        {studioMode === "expert" && (
+          <nav className="stage-pills">
+            <button
+              className={`stage-btn ${tab === "compose" ? "active" : ""}`}
+              onClick={() => setTab("compose")}
+            >
+              <i className="stage-num">1</i> 灵感与作曲
+            </button>
+            <button
+              className={`stage-btn ${tab === "bom" ? "active" : ""}`}
+              onClick={() => setTab("bom")}
+            >
+              <i className="stage-num">2</i> 真音色与版权
+            </button>
+            <button
+              className={`stage-btn ${tab === "qc" ? "active" : ""}`}
+              onClick={() => setTab("qc")}
+            >
+              <i className="stage-num">3</i> 母带体检
+            </button>
+            <button
+              className={`stage-btn ${tab === "showcase" ? "active" : ""}`}
+              onClick={() => setTab("showcase")}
+            >
+              <i className="stage-num">4</i> 作品展厅
+            </button>
+          </nav>
+        )}
 
         <div className="row" onClick={(e) => e.stopPropagation()}>
           <div className="pop-anchor">
@@ -1065,6 +1328,23 @@ export function App() {
             </button>
             {openMenu === "export" && (
               <div className="popover">
+                <div className="pop-section">
+                  <span className="pop-title">直接导出立体声音频（48kHz 防削波）</span>
+                  <button
+                    className="btn btn-primary"
+                    disabled={Boolean(wavExportProgress)}
+                    onClick={() => void handleExportWav(false)}
+                  >
+                    {wavExportProgress ? `⏳ ${wavExportProgress}` : "📥 导出无损音频 (.wav)"}
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={Boolean(wavExportProgress)}
+                    onClick={() => void handleExportWav(true)}
+                  >
+                    🔁 导出无缝循环版 (.wav)
+                  </button>
+                </div>
                 <div className="pop-section">
                   <span className="pop-title">导出乐谱与跨软件工程</span>
                   <button className="btn" onClick={handleBrowserMidiDownload}>
@@ -1100,6 +1380,7 @@ export function App() {
                     style={{ justifyContent: "center" }}
                     onClick={() => {
                       setOpenMenu(null);
+                      switchStudioMode("expert");
                       setTab("bom");
                     }}
                   >
@@ -1124,8 +1405,59 @@ export function App() {
         </div>
       </header>
 
+      {/* ==================== QUICK MODE: ONE-CLICK STUDIO ==================== */}
+      {studioMode === "quick" && (
+        <QuickStudio
+          project={project}
+          soundPalette={soundPalette}
+          reverbMix={reverbMix}
+          isPlaying={isPlaying}
+          playTick={playTick}
+          undoCount={undoStack.length}
+          compositionFrozen={handoff.compositionFrozen}
+          lockedSectionIds={lockedSectionIds}
+          autoFixedAvoidCount={autoFixedAvoidCount}
+          lastPlainReason={lastPlainReason}
+          lastSkippedLockedNotice={lastSkippedLockedNotice}
+          hasBackendToken={Boolean(token)}
+          agentEngine={agentEngine}
+          cliProviders={cliProviders}
+          agentBusy={agentBusy}
+          wavExportProgress={wavExportProgress}
+          onChangeAgentEngine={(eng) => setAgentEngine(eng)}
+          onRenameTitle={(title) => void saveProjectToDisk({ ...project, title })}
+          onGenerateIdea={(idea) => void handleQuickGenerateIdea(idea)}
+          onRerollAll={(force) => handleQuickRerollAll(force)}
+          onShiftMood={(dir, force) => handleQuickShiftMood(dir, force)}
+          onShiftEnergy={(dir, force) => handleQuickShiftEnergy(dir, force)}
+          onRegenerateSection={(secId) => handleQuickRegenerateSection(secId)}
+          onUnlockSection={(secId) => {
+            setSectionLocks((prev) => {
+              const copy = { ...prev };
+              delete copy[secId];
+              return copy;
+            });
+            showToast("🔓 已解除该段精修保护");
+          }}
+          onTogglePlayFull={() => {
+            if (isPlaying) stopPlayback();
+            else startPlayback("full");
+          }}
+          onPlaySection={(secId) => handleQuickPlaySection(secId)}
+          onSelectPalette={(pal) => handleQuickSelectPalette(pal)}
+          onToggleLayerMute={(role) => toggleLayerMute(role)}
+          onUndo={handleUndo}
+          onExportWav={(loop) => void handleExportWav(loop)}
+          onCopyShareLink={() => void handleCopyShareLink()}
+          onOpenExpertMode={(focusSecId) => {
+            if (focusSecId) setSelectedSectionId(focusSecId);
+            switchStudioMode("expert");
+          }}
+        />
+      )}
+
       {/* ==================== STAGE 1: COMPOSE STUDIO + AI AGENT ==================== */}
-      {tab === "compose" && (
+      {studioMode === "expert" && tab === "compose" && (
         <div className="studio-frame">
           {/* Hardware Transport Bar */}
           <div className="transport-strip" onClick={(e) => e.stopPropagation()}>
@@ -2131,7 +2463,7 @@ export function App() {
       )}
 
       {/* ==================== STAGE 2: TRUE SOUND & LICENSE BOM ==================== */}
-      {tab === "bom" && !lock && (
+      {studioMode === "expert" && tab === "bom" && !lock && (
         <div className="panel">
           <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色制作与开源版权管家</h2>
           <div className="alert">
@@ -2140,7 +2472,7 @@ export function App() {
         </div>
       )}
 
-      {tab === "bom" && lock && bomReport && (
+      {studioMode === "expert" && tab === "bom" && lock && bomReport && (
         <div className="panel">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div>
@@ -2346,7 +2678,7 @@ export function App() {
       )}
 
       {/* ==================== STAGE 3: MASTERING QC & REPRODUCIBILITY ==================== */}
-      {tab === "qc" && (
+      {studioMode === "expert" && tab === "qc" && (
         <div className="panel">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div>
@@ -2436,7 +2768,7 @@ export function App() {
       )}
 
       {/* ==================== STAGE 4: PUBLIC SHOWCASE & RELEASE ==================== */}
-      {tab === "showcase" && (
+      {studioMode === "expert" && tab === "showcase" && (
         <div className="panel">
           <h2 style={{ fontSize: 17 }}>🌐 阶段 4 · 多轨 Opus 公开作品展厅与下载包编译</h2>
           <p style={{ fontSize: 12.5, color: "var(--muted)" }}>
