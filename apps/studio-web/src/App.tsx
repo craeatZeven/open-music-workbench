@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   GENRE_RECIPES,
   MOTION_INSPIRATION_CARDS,
+  OmpProjectSchema,
   THEORY_GLOSSARY,
   addProjectSection,
   analyzeProjectTheory,
@@ -9,8 +10,12 @@ import {
   applyRecipeToSection,
   buildMotionCardAuditionProject,
   createDefaultOmpProject,
+  decodeProjectFromShareToken,
   developSectionArrangement,
+  encodeProjectToShareToken,
   evaluateBomAndBadges,
+  exportProjectToMidi,
+  exportToDawProject,
   generateMotifInSection,
   getAllSectionTickBounds,
   getModeScaleChromas,
@@ -87,6 +92,23 @@ const MODE_LABELS: Record<MusicalMode, string> = {
 const TONIC_OPTIONS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const STANDALONE_DRAFT_KEY = "omp:standalone-draft:v1";
+
+function triggerBrowserDownload(fileName: string, data: Uint8Array | string, mimeType: string) {
+  const blobPart: BlobPart =
+    typeof data === "string"
+      ? data
+      : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+  const blob = new Blob([blobPart], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function rowLabel(midi: number, role: LayerRole): string {
   if (role === "drums") return DRUM_ROW_LABELS[midi] ?? `Drum ${midi}`;
@@ -122,6 +144,7 @@ export function App() {
   const [auditioningCardId, setAuditioningCardId] = useState<string | null>(null);
   const [cardExampleIdxMap, setCardExampleIdxMap] = useState<Record<string, number>>({});
   const [showMotionWall, setShowMotionWall] = useState<boolean>(true);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeGlossary, setActiveGlossary] = useState<TheoryGlossaryCard | null>(
     THEORY_GLOSSARY["FourLayerArchitecture"] ?? null,
@@ -224,6 +247,17 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
+      // 1. Check if opened from a shared URL hash (#omp=...)
+      const sharedFromHash = window.location.hash
+        ? await decodeProjectFromShareToken(window.location.hash)
+        : null;
+      if (sharedFromHash) {
+        setProject(sharedFromHash);
+        if (sharedFromHash.sections[0]?.id) {
+          setSelectedSectionId(sharedFromHash.sections[0].id);
+        }
+      }
+
       try {
         const sesRes = await fetch("/api/session");
         if (!sesRes.ok) throw new Error("Backend offline");
@@ -237,7 +271,7 @@ export function App() {
           fetch("/api/bom"),
           fetch("/api/registry"),
         ]);
-        if (projRes.ok) {
+        if (projRes.ok && !sharedFromHash) {
           const pd = await projRes.json();
           setProject(pd.project);
           setHandoff(pd.handoff);
@@ -256,9 +290,31 @@ export function App() {
           const rd = await regRes.json();
           setRegistryEntries(rd.entries ?? []);
         }
-        setStatusMsg("已连接本地沙箱守护服务 (127.0.0.1)");
+        setStatusMsg(
+          sharedFromHash
+            ? `🎁 已载入分享曲目《${sharedFromHash.title}》（已连接本地沙箱服务，点击 ▶ 播放全曲 即可试听）`
+            : "已连接本地沙箱守护服务 (127.0.0.1)",
+        );
       } catch {
-        setStatusMsg("独立纯前端演示模式（启动 `pnpm dev` 可解锁磁盘保存、Ardour 桥接与展厅编译）");
+        if (!sharedFromHash) {
+          try {
+            const rawDraft = window.localStorage.getItem(STANDALONE_DRAFT_KEY);
+            if (rawDraft) {
+              const parsedDraft = OmpProjectSchema.parse(JSON.parse(rawDraft));
+              setProject(parsedDraft);
+              if (parsedDraft.sections[0]?.id) {
+                setSelectedSectionId(parsedDraft.sections[0].id);
+              }
+            }
+          } catch {
+            // Ignore corrupt draft in localStorage
+          }
+        }
+        setStatusMsg(
+          sharedFromHash
+            ? `🎁 纯网页在线模式 · 已载入好友分享曲目《${sharedFromHash.title}》（点 ▶ 播放全曲 即可收听与二创）`
+            : "🌐 纯网页在线模式（草稿自动存浏览器，支持直接下载 MIDI / .dawproject / 复制分享链接）",
+        );
       }
     })();
     return () => stopWebPreview();
@@ -269,6 +325,11 @@ export function App() {
       setUndoStack((prev) => [...prev.slice(-19), project]);
     }
     setProject(nextProject);
+    try {
+      window.localStorage.setItem(STANDALONE_DRAFT_KEY, JSON.stringify(nextProject));
+    } catch {
+      // Ignore storage quota errors
+    }
     if (!token) return;
     const res = await fetch("/api/project", {
       method: "PUT",
@@ -278,6 +339,71 @@ export function App() {
     if (res.ok) {
       setStatusMsg("✅ 作曲域 4 层工程 project.omp.json 已原子保存");
     }
+  }
+
+  async function handleCopyShareLink() {
+    const shareToken = await encodeProjectToShareToken(project);
+    const url = `${window.location.origin}${window.location.pathname}#omp=${shareToken}`;
+    window.history.replaceState(null, "", `#omp=${shareToken}`);
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatusMsg("🔗 已复制曲目分享链接（含完整 4 层曲谱与调式），部署到公网后发给朋友打开就能直接听和改！");
+    } catch {
+      setStatusMsg("🔗 分享链接已更新到浏览器地址栏，直接复制当前网址发给朋友即可！");
+    }
+  }
+
+  function handleBrowserMidiDownload() {
+    const { midiBytes } = exportProjectToMidi(project, { drumMapTarget });
+    const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
+    triggerBrowserDownload(`${safeId}-${drumMapTarget}.mid`, midiBytes, "audio/midi");
+    setStatusMsg(`📥 已直接下载标准 Type-1 MIDI：${safeId}-${drumMapTarget}.mid（可在任意 DAW 打开）`);
+  }
+
+  function handleBrowserDawProjectDownload() {
+    const { dawProjectBytes } = exportToDawProject(project, { drumMapTarget });
+    const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
+    triggerBrowserDownload(`${safeId}.dawproject`, dawProjectBytes, "application/octet-stream");
+    setStatusMsg(`📥 已直接下载通用 DAW 工程包：${safeId}.dawproject`);
+  }
+
+  function handleExportOmpJson() {
+    const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
+    triggerBrowserDownload(
+      `${safeId}.omp.json`,
+      JSON.stringify(project, null, 2),
+      "application/json;charset=utf-8",
+    );
+    setStatusMsg(`💾 已导出工程文件 ${safeId}.omp.json，可发给朋友点击「📂 导入工程」继续共创`);
+  }
+
+  async function handleImportOmpJson(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const imported = OmpProjectSchema.parse(JSON.parse(text));
+      if (imported.sections[0]?.id) setSelectedSectionId(imported.sections[0].id);
+      await saveProjectToDisk(imported);
+      setStatusMsg(`📂 已成功导入曲目《${imported.title}》`);
+    } catch (err) {
+      setStatusMsg(`⚠️ 导入失败：文件不是合法的 project.omp.json (${(err as Error).message})`);
+    } finally {
+      e.target.value = "";
+    }
+  }
+
+  function handleResetDemoDraft() {
+    if (handoff.compositionFrozen) return;
+    const fresh = createDefaultOmpProject();
+    try {
+      window.localStorage.removeItem(STANDALONE_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+    if (fresh.sections[0]?.id) setSelectedSectionId(fresh.sections[0].id);
+    void saveProjectToDisk(fresh);
+    setStatusMsg("🔄 已重置为初始示例工程");
   }
 
   function handleUndo() {
@@ -831,6 +957,37 @@ export function App() {
             </div>
 
             <div className="row">
+              <button className="btn btn-primary" onClick={() => void handleCopyShareLink()}>
+                🔗 复制曲目分享链接
+              </button>
+              <button className="btn" onClick={handleBrowserMidiDownload}>
+                📥 下载 .mid
+              </button>
+              <button className="btn" onClick={handleBrowserDawProjectDownload}>
+                📥 下载 .dawproject
+              </button>
+              <button className="btn" onClick={handleExportOmpJson}>
+                💾 导出 .omp.json
+              </button>
+              <button
+                className="btn"
+                disabled={handoff.compositionFrozen}
+                onClick={() => importFileInputRef.current?.click()}
+              >
+                📂 导入工程
+              </button>
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".json,.omp.json"
+                style={{ display: "none" }}
+                onChange={(e) => void handleImportOmpJson(e)}
+              />
+              {!token && (
+                <button className="btn" onClick={handleResetDemoDraft}>
+                  🔄 重置草稿
+                </button>
+              )}
               <select
                 className="select"
                 value={drumMapTarget}
@@ -841,15 +998,19 @@ export function App() {
                 <option value="drumgizmo-crocell">鼓键位：DrumGizmo Crocell</option>
                 <option value="gm-standard">鼓键位：GM 标准映射</option>
               </select>
-              <button className="btn btn-primary" onClick={() => void generateArdourSeed()} disabled={!token}>
-                🎛️ 生成 Ardour 8 种子会话
-              </button>
-              <button className="btn" onClick={() => void exportDawProjectFile()} disabled={!token}>
-                📦 .dawproject
-              </button>
-              <button className="btn" onClick={() => void triggerMidiHandoff()} disabled={!token}>
-                📤 MIDI (v{handoff.latestRevision + 1})
-              </button>
+              {token && (
+                <>
+                  <button className="btn btn-primary" onClick={() => void generateArdourSeed()}>
+                    🎛️ 生成 Ardour 8 种子会话
+                  </button>
+                  <button className="btn" onClick={() => void exportDawProjectFile()}>
+                    📦 落盘 .dawproject
+                  </button>
+                  <button className="btn" onClick={() => void triggerMidiHandoff()}>
+                    📤 落盘 MIDI (v{handoff.latestRevision + 1})
+                  </button>
+                </>
+              )}
               {handoff.compositionFrozen && (
                 <button className="btn" onClick={() => void unfreezeNewBranch()}>
                   🌿 解冻新分支
@@ -1339,6 +1500,14 @@ export function App() {
                 "💡 左侧带绿点 ● 的行属于当前调式安全音，点格子可按所选「音长 & 力度」写入并试听，再次点击已写音符可删除。"
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "bom" && !lock && (
+        <div className="panel">
+          <div className="alert">
+            🌐 当前为**纯网页在线模式**：Tab 1 全部作曲、灵感卡片墙、键盘试弹、下载 MIDI/`.dawproject` 与曲目链接分享均可直接使用；如需本地 Ardour 会话只读监听、FFmpeg 响度质检与多轨 Opus 展厅编译，请在本机克隆仓库运行 <code>pnpm dev</code>。
           </div>
         </div>
       )}

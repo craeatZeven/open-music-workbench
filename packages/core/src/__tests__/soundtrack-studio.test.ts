@@ -8,7 +8,9 @@ import {
   applyRecipeToSection,
   buildMotionCardAuditionProject,
   createDefaultOmpProject,
+  decodeProjectFromShareToken,
   developSectionArrangement,
+  encodeProjectToShareToken,
   generateMotifInSection,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
@@ -157,5 +159,22 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     expect(applied.sections[0]?.keyTonic).toBe("E");
     expect(applied.sections[0]?.keyMode).toBe("phrygian");
     expect(applied.chords[1]?.symbol).toBe("F"); // bII characteristic Phrygian chord
+  });
+
+  it("round-trips full OmpProject through compact URL share token (gzip + base64url)", async () => {
+    const project = applyMotionCardToSection(
+      createDefaultOmpProject({ title: "星海测试曲" }),
+      "sec-intro",
+      "motion-starlight-scifi",
+      0,
+    );
+    const token = await encodeProjectToShareToken(project);
+    expect(token.startsWith("gz:") || token.startsWith("raw:")).toBe(true);
+    const restored = await decodeProjectFromShareToken(`#omp=${token}`);
+    expect(restored).not.toBeNull();
+    expect(restored?.title).toBe("星海测试曲");
+    expect(restored?.sections[0]?.keyMode).toBe("lydian");
+    expect(restored?.layers[3]?.notes.length).toBe(project.layers[3]?.notes.length);
+    expect(await decodeProjectFromShareToken("#omp=gz:invalid!!!")).toBeNull();
   });
 });

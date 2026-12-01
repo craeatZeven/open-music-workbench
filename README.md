@@ -37,6 +37,14 @@ pnpm test
 - `apps/studio-web` (`@omp/studio-web`)：4 层编曲台（鼓/贝斯/和声/旋律 + 流派配方 + 鼓映射目标切换）、Ardour 防抖监听与 BOM 污点看板、完整母带 QC 与 Null Test 验证台、多轨 Opus 展厅一键编译工作台。
 - `registry/open-audio-sources.yaml`：机器可读的核验开源音色、采样源与开源插件白名单基线。
 
+## 在线分享与零后端部署（纯网页作曲台）
+
+`apps/studio-web` 构建产物（运行 `pnpm build` 后位于 `apps/studio-web/dist/`）已配置相对路径 `base: "./"`，可直接作为**纯静态网页**部署到任意托管平台供他人在线试玩：
+
+- **Cloudflare Pages / Netlify**：直接将 `apps/studio-web/dist/` 目录拖拽上传即可生成公开访问网址；
+- **GitHub Pages / Vercel**：将构建命令设为 `pnpm build`，输出目录设为 `apps/studio-web/dist`。
+- **在线模式能力**：支持 8 张游戏配乐情绪×动态灵感卡片墙（24 版范例即时试听）、Motif Spark 动机生成、键盘 `A~K` 试弹、1/4~1/16 卷帘、草稿自动保存至浏览器 `localStorage`、一键下载标准 `.mid` / `.dawproject` / `.omp.json`，以及 **`🔗 复制曲目分享链接`**（URL Hash 压缩直链分享，无需数据库）。
+
 ## 真机 Ardour 无头重渲染校准（可选扩展）
 
 当本机安装了 `Ardour 7/8` 及所需开源 LV2 插件（如 `Sfizz`、`Surge XT`）与 SFZ 音色库后，可使用工作台在 `daw/ardour-session/headless-rerender.lua` 生成的脚本执行无头重渲染，并将产物输出至 `build/rerender-master.wav`，随后点击 Web 工作台 Tab 3 的「运行反相抵消验证 (Null Test)」或调用 `POST /api/repro/null-test` 完成真机 `-60 dBFS` 残差核验。
