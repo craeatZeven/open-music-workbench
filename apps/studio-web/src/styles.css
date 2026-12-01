@@ -372,13 +372,17 @@ body {
 /* Main Split: Left Canvas + Right AI Agent */
 .studio-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
-  min-height: 600px;
+  grid-template-columns: minmax(0, 1fr) 338px;
+  height: calc(100vh - 156px);
+  min-height: 540px;
+  max-height: 780px;
 }
 
 @media (max-width: 1080px) {
   .studio-split {
     grid-template-columns: 1fr;
+    height: auto;
+    max-height: none;
   }
 }
 
@@ -387,6 +391,7 @@ body {
   flex-direction: column;
   border-right: 1px solid var(--border);
   min-width: 0;
+  min-height: 0;
 }
 
 /* Section Arrangement Timeline */
@@ -505,9 +510,10 @@ body {
 
 /* Expanded Piano Roll with realistic keys */
 .roll-scroll {
+  flex: 1;
+  min-height: 220px;
   overflow-x: auto;
   overflow-y: auto;
-  max-height: 378px;
   background: #07090d;
   position: relative;
 }
@@ -727,16 +733,20 @@ body {
   background: linear-gradient(180deg, #111521 0%, #0d1018 100%);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  min-height: 0;
+  height: 100%;
   border-radius: 0 0 14px 0;
+  overflow: hidden;
 }
 
 .agent-header {
-  padding: 12px 14px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .spark-dot {
@@ -747,13 +757,58 @@ body {
   box-shadow: 0 0 10px var(--sky);
 }
 
+.agent-top-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: rgba(56, 189, 248, 0.08);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.agent-top-hint.fix {
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+
+.agent-top-hint-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.agent-top-hint-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.agent-top-hint-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.25);
+}
+
 .agent-scroll {
+  flex: 1;
+  min-height: 0;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 9px;
   overflow-y: auto;
-  max-height: 455px;
 }
 
 .diag-card {
@@ -774,18 +829,35 @@ body {
 
 .agent-bubble {
   padding: 9px 11px;
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.5;
-  background: #141a27;
-  border: 1px solid #232c40;
-  color: #cbd5e1;
+  border-radius: 11px;
+  font-size: 12.2px;
+  line-height: 1.52;
+  background: #151c2b;
+  border: 1px solid #242f45;
+  color: #e2e8f0;
+  max-width: 96%;
+  align-self: flex-start;
 }
 
 .agent-bubble.user {
-  background: rgba(56, 189, 248, 0.1);
-  border-color: rgba(56, 189, 248, 0.25);
-  color: #e0f2fe;
+  background: rgba(56, 189, 248, 0.13);
+  border-color: rgba(56, 189, 248, 0.34);
+  color: #f0f9ff;
+  align-self: flex-end;
+}
+
+.agent-bubble-meta {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--sky);
+  margin-bottom: 3px;
+  opacity: 0.9;
+}
+
+.agent-bubble.user .agent-bubble-meta {
+  color: #7dd3fc;
+  text-align: right;
 }
 
 .quick-chips {
@@ -810,29 +882,59 @@ body {
 }
 
 .agent-composer {
-  padding: 10px 12px;
+  padding: 10px 11px 11px;
   border-top: 1px solid var(--border);
   background: #0a0d14;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.agent-input-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #131927;
+  border: 1px solid #33415c;
+  border-radius: 10px;
+  padding: 8px 9px 7px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.agent-input-shell:focus-within {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
 }
 
 .agent-textarea {
   width: 100%;
   resize: none;
-  background: #121724;
-  border: 1px solid #273147;
-  border-radius: 8px;
-  color: var(--text);
-  padding: 8px 10px;
-  font-size: 12px;
+  background: transparent;
+  border: none;
+  color: #f8fafc;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
   font-family: inherit;
+}
+
+.agent-textarea::placeholder {
+  color: #7c8aa5;
 }
 
 .agent-textarea:focus {
   outline: none;
-  border-color: var(--gold);
+}
+
+.agent-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 /* Secondary Stage Panels (Stages 2, 3, 4) */

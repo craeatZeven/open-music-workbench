@@ -175,15 +175,22 @@ export function App() {
   const [cardExampleIdxMap, setCardExampleIdxMap] = useState<Record<string, number>>({});
 
   // AI Music Agent Co-Pilot state
+  const [agentTab, setAgentTab] = useState<"chat" | "tools">("chat");
   const [agentInput, setAgentInput] = useState<string>("");
   const [agentSeed, setAgentSeed] = useState<number>(1);
   const [agentMessages, setAgentMessages] = useState<AgentChatMessage[]>([
     {
       id: "welcome",
       role: "agent",
-      text: "你好！我是你的 AI 配乐搭档。直接告诉我你想做的游戏画面（比如“深夜废弃教堂三段式配乐”或“雨夜离别”），我会直接帮你规划段落、选好调式与织体并写入卷帘；每步都可一键撤销。",
+      text: "你好！我是你的 AI 配乐搭档。直接在这里用自然语言告诉我你想做的画面、情绪或修改要求（比如“深夜废弃教堂三段式配乐”“再空灵一点”），我会直接写谱进卷帘，每步都可一键撤销。",
     },
   ]);
+  const agentChatEndRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (agentTab === "chat") {
+      agentChatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [agentMessages, agentTab]);
 
   const [activeGlossary, setActiveGlossary] = useState<TheoryGlossaryCard | null>(
     THEORY_GLOSSARY["FourLayerArchitecture"] ?? null,
@@ -1839,113 +1846,153 @@ export function App() {
             <aside className="agent-pane">
               <div className="agent-header">
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontWeight: 700, fontSize: 13 }}>
-                  <i className="spark-dot" /> AI 配乐搭档 (Agent)
+                  <i className="spark-dot" /> AI 配乐搭档
                 </span>
-                <span style={{ fontSize: 10.5, color: "var(--muted)" }}>可执行改谱</span>
+                <div className="seg" title="切换 AI 对话或诊断编曲工具">
+                  <button
+                    className={agentTab === "chat" ? "active" : ""}
+                    onClick={() => setAgentTab("chat")}
+                  >
+                    💬 对话
+                  </button>
+                  <button
+                    className={agentTab === "tools" ? "active" : ""}
+                    onClick={() => setAgentTab("tools")}
+                  >
+                    ⚡ 诊断{agentDiagnostics.length > 0 ? ` (${agentDiagnostics.length})` : ""}
+                  </button>
+                </div>
               </div>
 
-              <div className="agent-scroll">
-                {/* Live Theory & Arrangement Diagnostics */}
-                {agentDiagnostics.map((d) => (
-                  <div key={d.id} className={`diag-card ${d.severity === "fix" ? "fix" : ""}`}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ color: d.severity === "fix" ? "#fbbf24" : "#e2e8f0" }}>
-                        {d.severity === "fix" ? "🩺 " : "💡 "}
-                        {d.title}
-                      </strong>
-                      <span className="pill" style={{ fontSize: 10, whiteSpace: "nowrap", flexShrink: 0 }}>{d.badge}</span>
+              {agentTab === "chat" ? (
+                <>
+                  {/* Compact 1-line top actionable diagnostic banner when available */}
+                  {agentDiagnostics[0] && (
+                    <div className={`agent-top-hint ${agentDiagnostics[0].severity === "fix" ? "fix" : ""}`}>
+                      <span className="agent-top-hint-text" title={agentDiagnostics[0].detail}>
+                        {agentDiagnostics[0].severity === "fix" ? "🩺 " : "💡 "}
+                        {agentDiagnostics[0].title}
+                      </span>
+                      <button
+                        className="agent-top-hint-btn"
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => executeAgentDiagnostic(agentDiagnostics[0]!.actionId)}
+                      >
+                        一键处理
+                      </button>
                     </div>
-                    <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>{d.detail}</div>
-                    <button
-                      className="btn"
-                      style={{
-                        width: "100%",
-                        justifyContent: "center",
-                        borderColor: d.severity === "fix" ? "rgba(245,158,11,0.5)" : undefined,
-                      }}
-                      disabled={handoff.compositionFrozen}
-                      onClick={() => executeAgentDiagnostic(d.actionId)}
-                    >
-                      {d.actionLabel}
-                    </button>
-                  </div>
-                ))}
+                  )}
 
-                {/* Compact Motif & Section Quick Controls */}
-                <div className="diag-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <strong style={{ fontSize: 12 }}>本段快捷编曲 · {activeBounds.section.name}</strong>
+                  {/* Spacious Scrollable Chat Conversation Log */}
+                  <div className="agent-scroll">
+                    {agentMessages.map((m) => (
+                      <div key={m.id} className={`agent-bubble ${m.role}`}>
+                        <div className="agent-bubble-meta">
+                          {m.role === "user" ? "你" : "✦ AI 配乐搭档"}
+                        </div>
+                        <div>{m.text}</div>
+                      </div>
+                    ))}
+                    <div ref={agentChatEndRef} />
                   </div>
-                  <div className="row" style={{ gap: 5 }}>
-                    <button
-                      className="btn"
-                      style={{ flex: 1, justifyContent: "center" }}
-                      disabled={handoff.compositionFrozen}
-                      onClick={handleSparkMotif}
-                    >
-                      🎲 换一句旋律
-                    </button>
-                    <div className="seg">
-                      {(
-                        [
-                          { c: "arch", ic: "⌒" },
-                          { c: "ascending", ic: "↗" },
-                          { c: "descending", ic: "↘" },
-                          { c: "floating", ic: "〰" },
-                        ] as const
-                      ).map((it) => (
-                        <button
-                          key={it.c}
-                          className={motifContour === it.c ? "active" : ""}
-                          onClick={() => setMotifContour(it.c)}
-                          title={`轮廓：${it.c}`}
-                        >
-                          {it.ic}
-                        </button>
-                      ))}
+                </>
+              ) : (
+                <div className="agent-scroll">
+                  {/* Live Theory & Arrangement Diagnostics */}
+                  {agentDiagnostics.map((d) => (
+                    <div key={d.id} className={`diag-card ${d.severity === "fix" ? "fix" : ""}`}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong style={{ color: d.severity === "fix" ? "#fbbf24" : "#e2e8f0" }}>
+                          {d.severity === "fix" ? "🩺 " : "💡 "}
+                          {d.title}
+                        </strong>
+                        <span className="pill" style={{ fontSize: 10, whiteSpace: "nowrap", flexShrink: 0 }}>{d.badge}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>{d.detail}</div>
+                      <button
+                        className="btn"
+                        style={{
+                          width: "100%",
+                          justifyContent: "center",
+                          borderColor: d.severity === "fix" ? "rgba(245,158,11,0.5)" : undefined,
+                        }}
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => executeAgentDiagnostic(d.actionId)}
+                      >
+                        {d.actionLabel}
+                      </button>
                     </div>
-                  </div>
-                  <div className="quick-chips">
-                    <button
-                      className="q-chip"
-                      disabled={handoff.compositionFrozen}
-                      onClick={() => handleQuickDevelop("arpeggiate-harmony", "和声转 8 分流动琶音")}
-                    >
-                      〰 更流动
-                    </button>
-                    <button
-                      className="q-chip"
-                      disabled={handoff.compositionFrozen}
-                      onClick={() => handleQuickDevelop("lift-melody-octave", "旋律升高八度推向高潮")}
-                    >
-                      ⬆ 推高潮
-                    </button>
-                    <button
-                      className="q-chip"
-                      disabled={handoff.compositionFrozen}
-                      onClick={() => handleQuickDevelop("strip-to-quiet", "抽简为静谧段落")}
-                    >
-                      🌙 安静抽简
-                    </button>
-                    <button
-                      className="q-chip"
-                      disabled={handoff.compositionFrozen}
-                      onClick={() => handleQuickDevelop("swell-dynamics", "渐强呼吸起伏")}
-                    >
-                      📈 渐强
-                    </button>
+                  ))}
+
+                  {/* Compact Motif & Section Quick Controls */}
+                  <div className="diag-card">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: 12 }}>本段快捷编曲 · {activeBounds.section.name}</strong>
+                    </div>
+                    <div className="row" style={{ gap: 5 }}>
+                      <button
+                        className="btn"
+                        style={{ flex: 1, justifyContent: "center" }}
+                        disabled={handoff.compositionFrozen}
+                        onClick={handleSparkMotif}
+                      >
+                        🎲 换一句旋律
+                      </button>
+                      <div className="seg">
+                        {(
+                          [
+                            { c: "arch", ic: "⌒" },
+                            { c: "ascending", ic: "↗" },
+                            { c: "descending", ic: "↘" },
+                            { c: "floating", ic: "〰" },
+                          ] as const
+                        ).map((it) => (
+                          <button
+                            key={it.c}
+                            className={motifContour === it.c ? "active" : ""}
+                            onClick={() => setMotifContour(it.c)}
+                            title={`轮廓：${it.c}`}
+                          >
+                            {it.ic}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="quick-chips">
+                      <button
+                        className="q-chip"
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => handleQuickDevelop("arpeggiate-harmony", "和声转 8 分流动琶音")}
+                      >
+                        〰 更流动
+                      </button>
+                      <button
+                        className="q-chip"
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => handleQuickDevelop("lift-melody-octave", "旋律升高八度推向高潮")}
+                      >
+                        ⬆ 推高潮
+                      </button>
+                      <button
+                        className="q-chip"
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => handleQuickDevelop("strip-to-quiet", "抽简为静谧段落")}
+                      >
+                        🌙 安静抽简
+                      </button>
+                      <button
+                        className="q-chip"
+                        disabled={handoff.compositionFrozen}
+                        onClick={() => handleQuickDevelop("swell-dynamics", "渐强呼吸起伏")}
+                      >
+                        📈 渐强
+                      </button>
+                    </div>
                   </div>
                 </div>
+              )}
 
-                {/* Agent Conversation Stream */}
-                {agentMessages.map((m) => (
-                  <div key={m.id} className={`agent-bubble ${m.role}`}>
-                    {m.role === "user" ? `你：${m.text}` : m.text}
-                  </div>
-                ))}
-              </div>
-
-              {/* Natural-Language Director Prompt Box */}
+              {/* Always-Pinned Natural-Language Director Chat Box */}
               <div className="agent-composer">
                 <div className="quick-chips">
                   {[
@@ -1958,38 +2005,47 @@ export function App() {
                       key={promptSample}
                       className="q-chip"
                       disabled={handoff.compositionFrozen}
-                      onClick={() => executeAgentPrompt(promptSample)}
+                      onClick={() => {
+                        setAgentTab("chat");
+                        executeAgentPrompt(promptSample);
+                      }}
                     >
                       {promptSample}
                     </button>
                   ))}
                 </div>
-                <textarea
-                  className="agent-textarea"
-                  rows={2}
-                  placeholder="告诉搭档画面或情绪，如“古风竹林配乐”“再安静一点”..."
-                  value={agentInput}
-                  disabled={handoff.compositionFrozen}
-                  onChange={(e) => setAgentInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      executeAgentPrompt();
-                    }
-                  }}
-                />
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <span style={{ fontSize: 10.5, color: "var(--muted)" }}>
-                    直接落谱试听 · 随时可撤销
-                  </span>
-                  <button
-                    className="btn btn-gold"
-                    style={{ padding: "4px 11px" }}
-                    disabled={!agentInput.trim() || handoff.compositionFrozen}
-                    onClick={() => executeAgentPrompt()}
-                  >
-                    执行指令 ↵
-                  </button>
+                <div className="agent-input-shell">
+                  <textarea
+                    className="agent-textarea"
+                    rows={2}
+                    placeholder="💬 直接对话下达指令：如“古风竹林配乐”“把和声变流动”“再安静一点”..."
+                    value={agentInput}
+                    disabled={handoff.compositionFrozen}
+                    onChange={(e) => setAgentInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        setAgentTab("chat");
+                        executeAgentPrompt();
+                      }
+                    }}
+                  />
+                  <div className="agent-composer-foot">
+                    <span style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                      Enter 发送 · 直接改谱可撤销
+                    </span>
+                    <button
+                      className="btn btn-gold"
+                      style={{ padding: "5px 12px", fontSize: 12 }}
+                      disabled={!agentInput.trim() || handoff.compositionFrozen}
+                      onClick={() => {
+                        setAgentTab("chat");
+                        executeAgentPrompt();
+                      }}
+                    >
+                      发送指令 ↵
+                    </button>
+                  </div>
                 </div>
               </div>
             </aside>
