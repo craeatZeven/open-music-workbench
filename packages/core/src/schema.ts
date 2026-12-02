@@ -52,6 +52,15 @@ export type ChordEvent = z.infer<typeof ChordEventSchema>;
 export const LayerRoleSchema = z.enum(["drums", "bass", "harmony", "melody"]);
 export type LayerRole = z.infer<typeof LayerRoleSchema>;
 
+export const TrackSoundPaletteSchema = z.enum([
+  "felt-piano",
+  "warm-strings",
+  "eastern-pluck",
+  "scifi-ambient",
+  "retro-chiptune",
+]);
+export type TrackSoundPalette = z.infer<typeof TrackSoundPaletteSchema>;
+
 export const NoteEventSchema = z.object({
   id: z.string().min(1),
   midi: z.number().int().min(0).max(127),
@@ -70,8 +79,33 @@ export const TrackLayerSchema = z.object({
   midiChannel: z.number().int().min(1).max(16),
   muted: z.boolean(),
   notes: z.array(NoteEventSchema),
+  /** Optional per-track instrument override; inherits studio global palette when omitted */
+  instrumentPalette: TrackSoundPaletteSchema.optional(),
+  /** Optional per-track channel strip gain (0.0 - 1.5, default 1.0) */
+  gain: z.number().min(0).max(1.5).optional(),
+  /** Optional per-track stereo pan (-1.0 left to +1.0 right, default 0) */
+  pan: z.number().min(-1).max(1).optional(),
+  /** Optional per-track solo flag */
+  solo: z.boolean().optional(),
+  /** Optional accent hex color for UI */
+  color: z.string().optional(),
 });
 export type TrackLayer = z.infer<typeof TrackLayerSchema>;
+
+export const AudioTrackClipSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  fileName: z.string().min(1),
+  durationSec: z.number().min(0.05),
+  startSec: z.number().min(0).default(0),
+  gain: z.number().min(0).max(1.5).default(0.85),
+  pan: z.number().min(-1).max(1).default(0),
+  muted: z.boolean().default(false),
+  solo: z.boolean().default(false),
+  loop: z.boolean().default(false),
+  color: z.string().default("#f472b6"),
+});
+export type AudioTrackClip = z.infer<typeof AudioTrackClipSchema>;
 
 export const OmpProjectSchema = z.object({
   $schema: z.string().default(OMP_SCHEMA_URL),
@@ -86,7 +120,8 @@ export const OmpProjectSchema = z.object({
   ppq: z.literal(960),
   sections: z.array(SectionSpecSchema).min(1),
   chords: z.array(ChordEventSchema),
-  layers: z.array(TrackLayerSchema).length(4),
+  layers: z.array(TrackLayerSchema).min(1),
+  audioTracks: z.array(AudioTrackClipSchema).optional(),
 });
 export type OmpProject = z.infer<typeof OmpProjectSchema>;
 

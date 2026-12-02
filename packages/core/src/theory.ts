@@ -496,8 +496,8 @@ export function analyzeProjectTheory(project: OmpProject): ProjectTheoryAnalysis
   });
 
   const analyzeRole = (role: "bass" | "harmony" | "melody"): AnalyzedNote[] => {
-    const layer = project.layers.find((l) => l.role === role);
-    const sorted = [...(layer?.notes ?? [])].sort(
+    const allRoleNotes = project.layers.filter((l) => l.role === role).flatMap((l) => l.notes);
+    const sorted = [...allRoleNotes].sort(
       (a, b) => a.startTick - b.startTick || a.midi - b.midi,
     );
     return sorted.map((note) => {

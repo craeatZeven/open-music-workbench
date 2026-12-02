@@ -38,7 +38,10 @@ export interface QuickStudioProps {
   onTogglePlayFull: () => void;
   onPlaySection: (sectionId: string) => void;
   onSelectPalette: (palette: SoundPalette) => void;
-  onToggleLayerMute: (role: LayerRole) => void;
+  onToggleLayerMute: (layerIdOrRole: string) => void;
+  onToggleAudioMute: (audioId: string) => void;
+  onRemoveAudioTrack: (audioId: string) => void;
+  onImportAudioClick: () => void;
   onUndo: () => void;
   onExportWav: (seamlessLoop: boolean) => void;
   onCopyShareLink: () => void;
@@ -343,24 +346,54 @@ export function QuickStudio(props: QuickStudioProps) {
             </div>
           </div>
 
-          {/* Render-layer: 4-track instrument mute toggles */}
+          {/* Render-layer: ALL MIDI instrument tracks + external audio tracks */}
           <div className="quick-tweak-row">
-            <span className="quick-tweak-label">乐器开关</span>
+            <span className="quick-tweak-label">音轨开关</span>
             <div className="quick-tweak-controls">
-              {LAYER_SWITCH_META.map((item) => {
-                const layer = project.layers.find((l) => l.role === item.role);
-                const active = Boolean(layer && !layer.muted);
+              {project.layers.map((layer) => {
+                const fallback = LAYER_SWITCH_META.find((m) => m.role === layer.role);
+                const icon = layer.instrumentPalette
+                  ? SOUND_PALETTE_META[layer.instrumentPalette].icon
+                  : (fallback?.icon ?? "🎵");
+                const active = !layer.muted;
                 return (
                   <button
-                    key={item.role}
+                    key={layer.id}
                     className={`quick-layer-pill ${active ? "on" : "off"}`}
-                    onClick={() => props.onToggleLayerMute(item.role)}
+                    onClick={() => props.onToggleLayerMute(layer.id)}
                   >
-                    <span>{item.icon}</span>
-                    <span>{item.label}</span>
+                    <span>{icon}</span>
+                    <span>{layer.name}</span>
                   </button>
                 );
               })}
+              {(project.audioTracks ?? []).map((clip) => (
+                <span key={clip.id} className="quick-audio-chip-wrap">
+                  <button
+                    className={`quick-layer-pill audio-pill ${!clip.muted ? "on" : "off"}`}
+                    onClick={() => props.onToggleAudioMute(clip.id)}
+                    title={`${clip.fileName} (${clip.durationSec}s${clip.loop ? " · 循环" : ""})`}
+                  >
+                    <span>🎙️</span>
+                    <span>{clip.name}</span>
+                  </button>
+                  <button
+                    className="quick-audio-del"
+                    title="移除此音频轨"
+                    onClick={() => props.onRemoveAudioTrack(clip.id)}
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+              <button
+                className="quick-layer-pill add-audio-pill"
+                title="叠加人声干声、真实乐器或雨声环境音频（WAV / MP3 / OGG），导出 WAV 时一起混音"
+                onClick={props.onImportAudioClick}
+              >
+                <span>＋</span>
+                <span>叠一层音频</span>
+              </button>
             </div>
           </div>
         </div>

@@ -58,6 +58,68 @@ let stopTimers: number[] = [];
 let reverbBufferCache: AudioBuffer | null = null;
 let reverbCacheSampleRate = 0;
 
+/**
+ * In-memory decoded AudioBuffer registry for user-imported external audio tracks
+ * (WAV / MP3 / OGG / FLAC / M4A) plus cached waveform peaks for UI rendering.
+ */
+interface DecodedAudioTrackEntry {
+  buffer: AudioBuffer;
+  peaks: number[];
+}
+
+const audioTrackBuffers = new Map<string, DecodedAudioTrackEntry>();
+
+export function computeWaveformPeaks(buffer: AudioBuffer, bucketCount = 64): number[] {
+  const ch0 = buffer.getChannelData(0);
+  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
+  const total = ch0.length;
+  const count = Math.max(8, bucketCount);
+  const step = Math.max(1, Math.floor(total / count));
+  const peaks: number[] = [];
+  let globalMax = 0.001;
+  for (let i = 0; i < count; i++) {
+    const start = i * step;
+    const end = Math.min(total, start + step);
+    let maxVal = 0;
+    for (let j = start; j < end; j += Math.max(1, Math.floor((end - start) / 48))) {
+      const v = Math.max(Math.abs(ch0[j] ?? 0), Math.abs(ch1[j] ?? 0));
+      if (v > maxVal) maxVal = v;
+    }
+    if (maxVal > globalMax) globalMax = maxVal;
+    peaks.push(maxVal);
+  }
+  return peaks.map((p) => Math.max(0.06, Math.min(1, p / globalMax)));
+}
+
+export async function decodeAndRegisterAudioTrackFile(
+  trackId: string,
+  file: File,
+): Promise<{ durationSec: number; peaks: number[]; sampleRate: number; channels: number }> {
+  const arrayBuf = await file.arrayBuffer();
+  const ctx = getAudioContext();
+  const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+  const peaks = computeWaveformPeaks(decoded, 72);
+  audioTrackBuffers.set(trackId, { buffer: decoded, peaks });
+  return {
+    durationSec: decoded.duration,
+    peaks,
+    sampleRate: decoded.sampleRate,
+    channels: decoded.numberOfChannels,
+  };
+}
+
+export function getAudioTrackWaveformPeaks(trackId: string): number[] | undefined {
+  return audioTrackBuffers.get(trackId)?.peaks;
+}
+
+export function hasLoadedAudioTrackBuffer(trackId: string): boolean {
+  return audioTrackBuffers.has(trackId);
+}
+
+export function removeAudioTrackBuffer(trackId: string): void {
+  audioTrackBuffers.delete(trackId);
+}
+
 function getAudioContext(): AudioContext {
   if (!activeCtx || activeCtx.state === "closed") {
     activeCtx = new AudioContext();
@@ -104,7 +166,7 @@ function createMasterBus(
   ctx: BaseAudioContext,
   reverbMix: number,
   dest: AudioNode = ctx.destination,
-): { input: GainNode } {
+): { input: GainNode; directToLimiter: AudioNode } {
   const now = ctx.currentTime;
   const input = ctx.createGain();
   input.gain.setValueAtTime(0.88, now);
@@ -134,7 +196,7 @@ function createMasterBus(
     input.connect(convolver).connect(wetFilter).connect(wet).connect(limiter);
   }
 
-  return { input };
+  return { input, directToLimiter: limiter };
 }
 
 function scheduleVoice(
@@ -409,12 +471,32 @@ function computeProjectTotalTicks(project: OmpProject): number {
   }, 0);
 }
 
+function createChannelStrip(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  gainValue = 1.0,
+  panValue = 0,
+): AudioNode {
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(Math.max(0, Math.min(1.5, gainValue)), ctx.currentTime);
+  if (typeof ctx.createStereoPanner === "function" && Math.abs(panValue) > 0.01) {
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-1, Math.min(1, panValue)), ctx.currentTime);
+    gain.connect(panner).connect(dest);
+  } else {
+    gain.connect(dest);
+  }
+  return gain;
+}
+
 /**
- * Shared pass scheduler used by both real-time WebAudio preview and OfflineAudioContext WAV export.
+ * Shared multi-track pass scheduler used by both real-time WebAudio preview and OfflineAudioContext WAV export.
+ * Supports unlimited MIDI tracks (each with independent instrumentPalette / gain / pan / solo / mute)
+ * plus imported external Audio Tracks (WAV/MP3/OGG with startSec / loop / gain / pan / solo / mute).
  */
 function scheduleProjectPass(
   ctx: BaseAudioContext,
-  dest: AudioNode,
+  bus: { input: GainNode; directToLimiter: AudioNode },
   project: OmpProject,
   params: {
     passStartSec: number;
@@ -425,55 +507,110 @@ function scheduleProjectPass(
 ): void {
   const { passStartSec, rangeStart, rangeEnd, palette } = params;
   const tickToSec = (tick: number) => (tick / project.ppq) * (60 / project.bpm);
-  const drumsLayer = project.layers.find((l) => l.role === "drums");
-  const bassLayer = project.layers.find((l) => l.role === "bass");
-  const harmonyLayer = project.layers.find((l) => l.role === "harmony");
-  const melodyLayer = project.layers.find((l) => l.role === "melody");
+  const rangeStartSec = tickToSec(rangeStart);
+  const rangeEndSec = tickToSec(rangeEnd);
 
-  const scheduleLayerNotes = (layer: typeof drumsLayer, role: LayerRole) => {
-    if (!layer || layer.muted) return;
+  const anySolo =
+    project.layers.some((l) => Boolean(l.solo)) ||
+    (project.audioTracks ?? []).some((a) => Boolean(a.solo));
+
+  let hasAudibleHarmonyNotes = false;
+  let primaryHarmonyActive = false;
+
+  // 1. Schedule ALL MIDI instrument tracks with per-track channel strips & instrument overrides
+  for (const layer of project.layers) {
+    const isAudible = anySolo ? Boolean(layer.solo) : !layer.muted;
+    if (!isAudible) continue;
+
+    const layerPalette: SoundPalette = layer.instrumentPalette ?? palette;
+    const stripDest = createChannelStrip(ctx, bus.input, layer.gain ?? 1.0, layer.pan ?? 0);
+
+    if (layer.role === "harmony") {
+      primaryHarmonyActive = true;
+    }
+
+    let scheduledInRange = 0;
     for (const n of layer.notes) {
       if (n.startTick < rangeStart || n.startTick >= rangeEnd) continue;
+      scheduledInRange += 1;
       const t0 = passStartSec + tickToSec(n.startTick - rangeStart);
       const clippedTicks = Math.min(n.durationTicks, rangeEnd - n.startTick);
-      scheduleVoice(ctx, dest, {
+      scheduleVoice(ctx, stripDest, {
         midi: n.midi,
-        role,
+        role: layer.role,
         startTime: t0,
         durationSec: tickToSec(clippedTicks) * 0.94,
         velocity: n.velocity,
-        palette,
+        palette: layerPalette,
       });
     }
-  };
 
-  scheduleLayerNotes(drumsLayer, "drums");
-  scheduleLayerNotes(bassLayer, "bass");
-  scheduleLayerNotes(melodyLayer, "melody");
+    if (layer.role === "harmony" && scheduledInRange > 0) {
+      hasAudibleHarmonyNotes = true;
+    }
+  }
 
-  if (!harmonyLayer || !harmonyLayer.muted) {
-    const explicitHarmony = (harmonyLayer?.notes ?? []).filter(
-      (n) => n.startTick >= rangeStart && n.startTick < rangeEnd,
-    );
-    if (explicitHarmony.length > 0) {
-      scheduleLayerNotes(harmonyLayer, "harmony");
-    } else {
-      for (const ch of project.chords) {
-        if (ch.startTick < rangeStart || ch.startTick >= rangeEnd) continue;
-        const midiList = getChordPreviewMidiNotes(ch.symbol);
-        const t0 = passStartSec + tickToSec(ch.startTick - rangeStart);
-        const dur = tickToSec(Math.min(ch.durationTicks, rangeEnd - ch.startTick)) * 0.94;
-        midiList.forEach((midi: number) => {
-          scheduleVoice(ctx, dest, {
-            midi,
-            role: "harmony",
-            startTime: t0,
-            durationSec: dur,
-            velocity: 74,
-            palette,
-          });
+  // Fallback chord voicing if primary harmony track is active but has zero explicit notes
+  if (primaryHarmonyActive && !hasAudibleHarmonyNotes) {
+    const firstHarm = project.layers.find((l) => l.role === "harmony");
+    const harmPalette: SoundPalette = firstHarm?.instrumentPalette ?? palette;
+    const stripDest = createChannelStrip(ctx, bus.input, firstHarm?.gain ?? 1.0, firstHarm?.pan ?? 0);
+    for (const ch of project.chords) {
+      if (ch.startTick < rangeStart || ch.startTick >= rangeEnd) continue;
+      const midiList = getChordPreviewMidiNotes(ch.symbol);
+      const t0 = passStartSec + tickToSec(ch.startTick - rangeStart);
+      const dur = tickToSec(Math.min(ch.durationTicks, rangeEnd - ch.startTick)) * 0.94;
+      midiList.forEach((midi: number) => {
+        scheduleVoice(ctx, stripDest, {
+          midi,
+          role: "harmony",
+          startTime: t0,
+          durationSec: dur,
+          velocity: 74,
+          palette: harmPalette,
         });
-      }
+      });
+    }
+  }
+
+  // 2. Schedule imported external Audio Tracks (routed clean into master limiter)
+  for (const clip of project.audioTracks ?? []) {
+    const isAudible = anySolo ? Boolean(clip.solo) : !clip.muted;
+    if (!isAudible) continue;
+    const entry = audioTrackBuffers.get(clip.id);
+    if (!entry) continue;
+
+    const buffer = entry.buffer;
+    if (buffer.duration <= 0.02) continue;
+
+    const stripDest = createChannelStrip(ctx, bus.directToLimiter, clip.gain ?? 0.85, clip.pan ?? 0);
+    const clipStart = Math.max(0, clip.startSec ?? 0);
+
+    if (clip.loop) {
+      if (rangeEndSec <= clipStart) continue;
+      const playStartInSong = Math.max(rangeStartSec, clipStart);
+      const playDur = rangeEndSec - playStartInSong;
+      if (playDur <= 0.01) continue;
+      const offsetInBuf = (playStartInSong - clipStart) % buffer.duration;
+      const when = passStartSec + (playStartInSong - rangeStartSec);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.loopStart = 0;
+      src.loopEnd = buffer.duration;
+      src.connect(stripDest);
+      src.start(when, offsetInBuf, playDur);
+    } else {
+      const ovStart = Math.max(rangeStartSec, clipStart);
+      const ovEnd = Math.min(rangeEndSec, clipStart + buffer.duration);
+      const playDur = ovEnd - ovStart;
+      if (playDur <= 0.01) continue;
+      const offsetInBuf = ovStart - clipStart;
+      const when = passStartSec + (ovStart - rangeStartSec);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(stripDest);
+      src.start(when, offsetInBuf, playDur);
     }
   }
 }
@@ -503,7 +640,7 @@ export function playProjectWebPreview(
 
   const schedulePass = (passWallStart: number) => {
     if (!activeCtx || activeCtx !== ctx) return;
-    scheduleProjectPass(ctx, bus.input, project, {
+    scheduleProjectPass(ctx, bus, project, {
       passStartSec: passWallStart,
       rangeStart,
       rangeEnd,
@@ -621,7 +758,7 @@ export async function renderProjectToWavBytes(
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
   const bus = createMasterBus(offline, reverbMix);
 
-  scheduleProjectPass(offline, bus.input, project, {
+  scheduleProjectPass(offline, bus, project, {
     passStartSec: 0,
     rangeStart: 0,
     rangeEnd: totalTicks,
@@ -629,7 +766,7 @@ export async function renderProjectToWavBytes(
   });
 
   if (seamlessLoop) {
-    scheduleProjectPass(offline, bus.input, project, {
+    scheduleProjectPass(offline, bus, project, {
       passStartSec: rangeSec,
       rangeStart: 0,
       rangeEnd: totalTicks,

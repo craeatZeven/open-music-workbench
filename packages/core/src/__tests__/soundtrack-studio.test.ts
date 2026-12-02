@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   GENRE_RECIPES,
   MOTION_INSPIRATION_CARDS,
+  addAudioTrackClip,
+  addMidiTrackLayer,
   addProjectSection,
   analyzeProjectTheory,
   applyLlmMusicDirectorPlan,
@@ -15,18 +17,24 @@ import {
   decodeProjectFromShareToken,
   developSectionArrangement,
   diagnoseProjectForAgent,
+  duplicateMidiTrackLayer,
   encodeProjectToShareToken,
+  exportProjectToMidi,
   fixAvoidNotesInSection,
   generateMotifInSection,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
   quickComposeFromIdea,
   regenerateSingleSection,
+  removeAudioTrackClip,
+  removeMidiTrackLayer,
   removeProjectSection,
   runAgentDiagnosticAction,
   runMusicAgentPrompt,
   shiftProjectEnergy,
   shiftProjectMood,
+  updateAudioTrackClip,
+  updateMidiTrackLayer,
   updateProjectSection,
 } from "../index.js";
 
@@ -325,5 +333,59 @@ describe("Soundtrack & Multi-Genre Studio Core (Modes, Recipes, Motif Spark & De
     expect(rows).toHaveLength(4);
     expect(rows.map((r) => r.key)).toEqual(["structure", "color", "ensemble", "polish"]);
     expect(rows[3]?.plainValue).toContain("零版权可商用");
+  });
+
+  it("supports unlimited MIDI tracks with independent instrument/gain/pan/solo & external audio track metadata", () => {
+    const base = createDefaultOmpProject();
+    expect(base.layers).toHaveLength(4);
+
+    // Add 5th track (counter-melody flute) & duplicate to 6th track
+    const added = addMidiTrackLayer(base, {
+      name: "副旋律 · 东方竹笛",
+      role: "melody",
+      instrumentPalette: "eastern-pluck",
+      gain: 0.9,
+      pan: 0.25,
+    });
+    expect(added.project.layers).toHaveLength(5);
+    const fifth = added.project.layers[4]!;
+    expect(fifth.instrumentPalette).toBe("eastern-pluck");
+    expect(fifth.pan).toBe(0.25);
+    expect(fifth.midiChannel).not.toBe(10);
+
+    const dup = duplicateMidiTrackLayer(added.project, fifth.id);
+    expect(dup.project.layers).toHaveLength(6);
+
+    // Update per-track solo & export 6-track Type-1 MIDI cleanly
+    const soloed = updateMidiTrackLayer(dup.project, dup.newLayerId, {
+      solo: true,
+      instrumentPalette: "warm-strings",
+    });
+    expect(soloed.layers[5]?.solo).toBe(true);
+    expect(soloed.layers[5]?.instrumentPalette).toBe("warm-strings");
+    const midiBundle = exportProjectToMidi(soloed);
+    expect(midiBundle.midiBytes.byteLength).toBeGreaterThan(100);
+
+    // Remove duplicated track -> back to 5 tracks
+    const trimmed = removeMidiTrackLayer(soloed, dup.newLayerId);
+    expect(trimmed.layers).toHaveLength(5);
+
+    // External audio track metadata CRUD
+    const withAudio = addAudioTrackClip(trimmed, {
+      name: "雨夜环境声",
+      fileName: "rain-loop.wav",
+      durationSec: 16.5,
+      loop: true,
+      gain: 0.6,
+    });
+    expect(withAudio.project.audioTracks).toHaveLength(1);
+    const updatedAudio = updateAudioTrackClip(withAudio.project, withAudio.audioTrackId, {
+      startSec: 2.0,
+      pan: -0.2,
+    });
+    expect(updatedAudio.audioTracks?.[0]?.startSec).toBe(2.0);
+    expect(updatedAudio.audioTracks?.[0]?.pan).toBe(-0.2);
+    const removedAudio = removeAudioTrackClip(updatedAudio, withAudio.audioTrackId);
+    expect(removedAudio.audioTracks).toHaveLength(0);
   });
 });

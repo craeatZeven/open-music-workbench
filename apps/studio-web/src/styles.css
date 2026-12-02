@@ -1657,3 +1657,289 @@ body {
     justify-content: center;
   }
 }
+
+/* ==================== MULTI-TRACK MIXER & EXTERNAL AUDIO TRACKS ==================== */
+.active-track-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 11px;
+  background: #10141f;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.track-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.track-name-input {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 5px;
+  width: 126px;
+}
+
+.track-name-input:hover, .track-name-input:focus {
+  background: #0a0d14;
+  border-color: var(--border-hi);
+  outline: none;
+}
+
+.track-mini-select {
+  background: #0b0f18;
+  border: 1px solid #263148;
+  color: #cbd5e1;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.track-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.track-slider-wrap input[type="range"] {
+  width: 52px;
+  accent-color: var(--gold);
+  cursor: pointer;
+}
+
+.ms-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid #28344c;
+  background: #141a28;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.ms-btn.xs {
+  width: 19px;
+  height: 19px;
+  font-size: 9.5px;
+}
+
+.ms-btn.solo-on {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--gold);
+  color: #fde68a;
+}
+
+.ms-btn.mute-on {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: var(--rose);
+  color: #fecdd3;
+}
+
+.mini-stack.drag-over {
+  outline: 2px dashed var(--gold);
+  outline-offset: -2px;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.mini-dock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #0e121c;
+  border-bottom: 1px solid #1b2233;
+}
+
+.mini-dock-title {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.mini-add-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.mini-add-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.2);
+  color: #fff;
+}
+
+.popover-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.mini-tracks-list {
+  max-height: 158px;
+  overflow-y: auto;
+}
+
+.mini-track-row {
+  grid-template-columns: 168px 1fr;
+}
+
+.mini-track-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.audio-track-row {
+  height: 34px;
+  cursor: default;
+  background: #10121e;
+}
+
+.audio-lane {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  gap: 10px;
+}
+
+.audio-wave-bars {
+  flex: 1;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audio-wave-bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 2px;
+  opacity: 0.82;
+}
+
+.audio-relink-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px dashed rgba(244, 114, 182, 0.5);
+  background: rgba(244, 114, 182, 0.1);
+  color: #fbcfe8;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.audio-lane-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: rgba(10, 13, 20, 0.85);
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid #232b3e;
+}
+
+.audio-lane-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.audio-lane-controls input[type="number"] {
+  width: 38px;
+  background: #0b0e15;
+  border: 1px solid #29344b;
+  border-radius: 4px;
+  color: #f8fafc;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 3px;
+  text-align: center;
+}
+
+.audio-loop-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid #28344c;
+  background: #141a28;
+  color: #94a3b8;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.audio-loop-btn.on {
+  border-color: var(--emerald);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.audio-gain-mini {
+  width: 48px;
+  accent-color: #f472b6;
+  cursor: pointer;
+}
+
+.quick-audio-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.quick-layer-pill.audio-pill.on {
+  border-color: rgba(244, 114, 182, 0.55);
+  background: rgba(244, 114, 182, 0.14);
+  color: #fbcfe8;
+}
+
+.quick-audio-del {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.quick-audio-del:hover {
+  color: var(--rose);
+}
+
+.quick-layer-pill.add-audio-pill {
+  background: transparent;
+  border: 1px dashed #3a4a6b;
+  color: #93c5fd;
+}
+
+.quick-layer-pill.add-audio-pill:hover {
+  border-color: var(--sky);
+  background: rgba(56, 189, 248, 0.1);
+  color: #e0f2fe;
+}

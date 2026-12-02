@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  EXTRA_TRACK_PRESETS,
   GENRE_RECIPES,
   MOTION_INSPIRATION_CARDS,
   OmpProjectSchema,
   THEORY_GLOSSARY,
+  addAudioTrackClip,
+  addMidiTrackLayer,
   addProjectSection,
   analyzeProjectTheory,
   applyMotionCardToSection,
@@ -14,6 +17,7 @@ import {
   decodeProjectFromShareToken,
   developSectionArrangement,
   diagnoseProjectForAgent,
+  duplicateMidiTrackLayer,
   encodeProjectToShareToken,
   evaluateBomAndBadges,
   exportProjectToMidi,
@@ -24,17 +28,23 @@ import {
   getPlayableScaleKeyboard,
   quickComposeFromIdea,
   regenerateSingleSection,
+  removeAudioTrackClip,
+  removeMidiTrackLayer,
   removeProjectSection,
   runAgentDiagnosticAction,
   runMusicAgentPrompt,
   shiftProjectEnergy,
   shiftProjectMood,
+  updateAudioTrackClip,
+  updateMidiTrackLayer,
   updateProjectSection,
   type AgentDiagnosticActionId,
   type AnalyzedNote,
   type AssetsLock,
+  type AudioTrackClip,
   type BomEvaluationReport,
   type DrumMapTarget,
+  type ExtraTrackPreset,
   type GenreWorkspaceMode,
   type HandoffState,
   type LayerRole,
@@ -46,11 +56,17 @@ import {
   type OmpProject,
   type SectionDevelopmentAction,
   type TheoryGlossaryCard,
+  type TrackLayer,
+  type TrackSoundPalette,
 } from "@omp/core";
 import {
   SOUND_PALETTE_META,
+  decodeAndRegisterAudioTrackFile,
+  getAudioTrackWaveformPeaks,
+  hasLoadedAudioTrackBuffer,
   playPreviewNote,
   playProjectWebPreview,
+  removeAudioTrackBuffer,
   renderProjectToWavBytes,
   stopWebPreview,
   type SoundPalette,
@@ -176,7 +192,7 @@ export function App() {
   const [tab, setTab] = useState<ActiveTab>("compose");
   const [workspaceMode, setWorkspaceMode] = useState<GenreWorkspaceMode>("soundtrack");
   const [canvasMode, setCanvasMode] = useState<"roll" | "cards">("roll");
-  const [activeLayerRole, setActiveLayerRole] = useState<LayerRole>("melody");
+  const [activeLayerId, setActiveLayerId] = useState<string>("layer-melody");
   const [selectedSectionId, setSelectedSectionId] = useState<string>("sec-intro");
   const [drumMapTarget, setDrumMapTarget] = useState<DrumMapTarget>("salamander-drumkit");
   const [soundPalette, setSoundPalette] = useState<SoundPalette>("felt-piano");
@@ -184,10 +200,14 @@ export function App() {
   const [playScope, setPlayScope] = useState<PlayScope>("section-loop");
 
   // Popovers & Collapsible drawers (progressive disclosure!)
-  const [openMenu, setOpenMenu] = useState<"export" | "sound" | "section-gear" | "glossary" | null>(
-    null,
-  );
+  const [openMenu, setOpenMenu] = useState<
+    "export" | "sound" | "section-gear" | "glossary" | "add-track" | null
+  >(null);
   const [showKeyboard, setShowKeyboard] = useState<boolean>(false);
+  const [audioWaveVersion, setAudioWaveVersion] = useState<number>(0);
+  const [dragOverAudio, setDragOverAudio] = useState<boolean>(false);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const relinkAudioIdRef = useRef<string | null>(null);
 
   // Fine-grid editing controls
   const [gridSubdivision, setGridSubdivision] = useState<4 | 8 | 16>(8);
@@ -305,6 +325,15 @@ export function App() {
     () => diagnoseProjectForAgent(project, activeBounds.section.id),
     [project, activeBounds],
   );
+
+  const currentLayer: TrackLayer = useMemo(
+    () =>
+      project.layers.find((l) => l.id === activeLayerId) ??
+      project.layers.find((l) => l.role === "melody") ??
+      project.layers[0]!,
+    [project.layers, activeLayerId],
+  );
+  const activeLayerRole: LayerRole = currentLayer.role;
 
   const activeLayerAnalysisMap = useMemo(() => {
     if (activeLayerRole === "drums") return new Map<string, AnalyzedNote>();
@@ -513,7 +542,8 @@ export function App() {
     setReverbMix(card.recommendedReverb);
     setMotifContour(ex.contour);
     setMotifDensity(ex.density);
-    setActiveLayerRole("melody");
+    const melLayer = updated.layers.find((l) => l.role === "melody");
+    if (melLayer) setActiveLayerId(melLayer.id);
     setCanvasMode("roll");
     void saveProjectToDisk(updated);
     showToast(`✓ 已用「${card.title}」起手并切回卷帘`);
@@ -861,7 +891,8 @@ export function App() {
       velocity: brushVelocity,
     });
     markSectionHandEdited(updated, activeBounds.section.id);
-    setActiveLayerRole("melody");
+    const melLayer = updated.layers.find((l) => l.role === "melody");
+    if (melLayer) setActiveLayerId(melLayer.id);
     setCanvasMode("roll");
     void saveProjectToDisk(updated);
     showToast(`🎲 已换一句新旋律动机 (#${nextSeed})`);
@@ -914,13 +945,126 @@ export function App() {
     showToast("🗑️ 已删除当前段落");
   }
 
-  function toggleLayerMute(role: LayerRole, e?: React.MouseEvent) {
+  function toggleLayerMute(layerIdOrRole: string, e?: React.MouseEvent) {
     e?.stopPropagation();
-    const next: OmpProject = {
-      ...project,
-      layers: project.layers.map((l) => (l.role === role ? { ...l, muted: !l.muted } : l)),
-    };
+    const target =
+      project.layers.find((l) => l.id === layerIdOrRole) ??
+      project.layers.find((l) => l.role === layerIdOrRole);
+    if (!target) return;
+    const next = updateMidiTrackLayer(project, target.id, { muted: !target.muted });
     void saveProjectToDisk(next);
+  }
+
+  function handleAddMidiTrack(preset: ExtraTrackPreset) {
+    if (handoff.compositionFrozen) return;
+    const { project: updated, newLayerId } = addMidiTrackLayer(project, {
+      name: preset.name,
+      role: preset.role,
+      instrumentPalette: preset.instrumentPalette,
+      color: preset.color,
+      gain: preset.defaultGain,
+      pan: preset.defaultPan,
+    });
+    setActiveLayerId(newLayerId);
+    setOpenMenu(null);
+    void saveProjectToDisk(updated);
+    showToast(`＋ 已新增音轨「${preset.name}」（共 ${updated.layers.length} 条乐器轨）`);
+  }
+
+  function handleDuplicateMidiTrack(layerId: string, e?: React.MouseEvent) {
+    e?.stopPropagation();
+    if (handoff.compositionFrozen) return;
+    const { project: updated, newLayerId } = duplicateMidiTrackLayer(project, layerId);
+    setActiveLayerId(newLayerId);
+    void saveProjectToDisk(updated);
+    showToast(`⧉ 已复制音轨（共 ${updated.layers.length} 条乐器轨）`);
+  }
+
+  function handleRemoveMidiTrack(layerId: string, e?: React.MouseEvent) {
+    e?.stopPropagation();
+    if (handoff.compositionFrozen || project.layers.length <= 1) return;
+    const target = project.layers.find((l) => l.id === layerId);
+    const updated = removeMidiTrackLayer(project, layerId);
+    if (activeLayerId === layerId) {
+      setActiveLayerId(updated.layers[0]!.id);
+    }
+    void saveProjectToDisk(updated);
+    showToast(`🗑️ 已删除音轨「${target?.name ?? layerId}」`);
+  }
+
+  function handleUpdateMidiTrack(
+    layerId: string,
+    patch: Partial<Pick<TrackLayer, "name" | "instrumentPalette" | "gain" | "pan" | "muted" | "solo">>,
+  ) {
+    const updated = updateMidiTrackLayer(project, layerId, patch);
+    void saveProjectToDisk(updated);
+  }
+
+  async function handleImportAudioFiles(fileList: FileList | File[], relinkId?: string | null) {
+    const files = Array.from(fileList).filter((f) =>
+      f.type.startsWith("audio/") || /\.(wav|mp3|ogg|flac|m4a|aac|webm)$/i.test(f.name),
+    );
+    if (files.length === 0) {
+      showToast("⚠️ 请选择音频文件（支持 WAV / MP3 / OGG / FLAC / M4A）");
+      return;
+    }
+
+    let nextProject = project;
+    for (const file of files) {
+      try {
+        if (relinkId) {
+          const decoded = await decodeAndRegisterAudioTrackFile(relinkId, file);
+          nextProject = updateAudioTrackClip(nextProject, relinkId, {});
+          setAudioWaveVersion((v) => v + 1);
+          showToast(`🔗 已重新关联音频「${file.name}」（${decoded.durationSec.toFixed(1)}s）`);
+          break;
+        }
+        const cleanName = file.name.replace(/\.[^.]+$/, "").slice(0, 28) || "外部音频";
+        const tentativeId = `audio-${(nextProject.audioTracks?.length ?? 0) + 1}-${Date.now().toString(36).slice(-4)}`;
+        const decoded = await decodeAndRegisterAudioTrackFile(tentativeId, file);
+        const isAmbientLike = /雨|rain|wind|风|海|sea|forest|环境|amb|noise|vinyl|黑胶/i.test(file.name);
+        const added = addAudioTrackClip(nextProject, {
+          id: tentativeId,
+          name: cleanName,
+          fileName: file.name,
+          durationSec: Math.max(0.1, Math.round(decoded.durationSec * 10) / 10),
+          startSec: 0,
+          gain: isAmbientLike ? 0.55 : 0.9,
+          loop: isAmbientLike,
+        });
+        nextProject = added.project;
+        setAudioWaveVersion((v) => v + 1);
+        showToast(
+          `🎙️ 已导入音频轨「${cleanName}」（${decoded.durationSec.toFixed(1)}s${isAmbientLike ? " · 自动开启循环铺底" : ""}）`,
+        );
+      } catch (err) {
+        showToast(`⚠️ 音频解码失败（${file.name}）：${(err as Error).message}`);
+      }
+    }
+    if (nextProject !== project) {
+      void saveProjectToDisk(nextProject);
+    }
+  }
+
+  function handleUpdateAudioTrack(
+    audioTrackId: string,
+    patch: Partial<Pick<AudioTrackClip, "name" | "startSec" | "gain" | "pan" | "muted" | "solo" | "loop">>,
+  ) {
+    const updated = updateAudioTrackClip(project, audioTrackId, patch);
+    void saveProjectToDisk(updated);
+  }
+
+  function handleRemoveAudioTrack(audioTrackId: string) {
+    removeAudioTrackBuffer(audioTrackId);
+    const updated = removeAudioTrackClip(project, audioTrackId);
+    setAudioWaveVersion((v) => v + 1);
+    void saveProjectToDisk(updated);
+    showToast("🗑️ 已移除音频轨");
+  }
+
+  function triggerAudioFilePicker(relinkId?: string) {
+    relinkAudioIdRef.current = relinkId ?? null;
+    audioFileInputRef.current?.click();
   }
 
   function updateChordSymbol(chordId: string, symbol: string) {
@@ -941,7 +1085,7 @@ export function App() {
     if (handoff.compositionFrozen) return;
     const cellStartTick = activeBounds.startTick + stepIdx * stepTicks;
     const cellEndTick = cellStartTick + stepTicks;
-    const layer = project.layers.find((l) => l.role === activeLayerRole)!;
+    const layer = currentLayer;
     const existing = layer.notes.find(
       (n) => n.midi === midi && n.startTick < cellEndTick && n.startTick + n.durationTicks > cellStartTick,
     );
@@ -956,7 +1100,7 @@ export function App() {
           : Math.min(noteLenSteps * stepTicks, activeBounds.endTick - cellStartTick);
       playPreviewNote(midi, activeLayerRole, (durTicks / project.ppq) * (60 / project.bpm), {
         velocity: brushVelocity,
-        soundPalette,
+        soundPalette: layer.instrumentPalette ?? soundPalette,
         reverbMix,
       });
       const keepPolyphony = activeLayerRole === "drums" || activeLayerRole === "harmony";
@@ -979,7 +1123,7 @@ export function App() {
     const next: OmpProject = {
       ...project,
       layers: project.layers.map((l) =>
-        l.role === activeLayerRole ? { ...l, notes: updatedNotes } : l,
+        l.id === layer.id ? { ...l, notes: updatedNotes } : l,
       ),
     };
     markSectionHandEdited(next, activeBounds.section.id);
@@ -1244,13 +1388,14 @@ export function App() {
   }
 
   const pitchRows = LAYER_PITCH_ROWS[activeLayerRole];
-  const currentLayer = project.layers.find((l) => l.role === activeLayerRole)!;
   const activeSectionChords = theory.chords.filter(
     (c) => c.startTick >= activeBounds.startTick && c.startTick < activeBounds.endTick,
   );
   const layerMeta = workspaceMode === "soundtrack" ? SOUNDTRACK_LAYER_META : GENERAL_LAYER_META;
   const gridColTemplate = `74px repeat(${totalSectionSteps}, minmax(${gridSubdivision === 16 ? 18 : gridSubdivision === 8 ? 22 : 40}px, 1fr))`;
-  const collapsedRoles = DISPLAY_LAYER_ORDER.filter((r) => r !== activeLayerRole);
+  const collapsedLayers = project.layers.filter((l) => l.id !== currentLayer.id);
+  const audioTracks = project.audioTracks ?? [];
+  void audioWaveVersion;
   const liveSeconds = (playTick / project.ppq) * (60 / project.bpm);
   const playheadPctInSection =
     isPlaying && playTick >= activeBounds.startTick && playTick <= activeBounds.endTick
@@ -1398,6 +1543,21 @@ export function App() {
             style={{ display: "none" }}
             onChange={(e) => void handleImportOmpJson(e)}
           />
+          <input
+            ref={audioFileInputRef}
+            type="file"
+            accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const files = e.target.files;
+              if (files && files.length > 0) {
+                void handleImportAudioFiles(files, relinkAudioIdRef.current);
+              }
+              relinkAudioIdRef.current = null;
+              e.target.value = "";
+            }}
+          />
 
           <button className="btn btn-gold" onClick={() => void handleCopyShareLink()}>
             🔗 分享曲目
@@ -1445,7 +1605,13 @@ export function App() {
           }}
           onPlaySection={(secId) => handleQuickPlaySection(secId)}
           onSelectPalette={(pal) => handleQuickSelectPalette(pal)}
-          onToggleLayerMute={(role) => toggleLayerMute(role)}
+          onToggleLayerMute={(layerIdOrRole) => toggleLayerMute(layerIdOrRole)}
+          onToggleAudioMute={(audioId) => {
+            const clip = audioTracks.find((a) => a.id === audioId);
+            if (clip) handleUpdateAudioTrack(audioId, { muted: !clip.muted });
+          }}
+          onRemoveAudioTrack={(audioId) => handleRemoveAudioTrack(audioId)}
+          onImportAudioClick={() => triggerAudioFilePicker()}
           onUndo={handleUndo}
           onExportWav={(loop) => void handleExportWav(loop)}
           onCopyShareLink={() => void handleCopyShareLink()}
@@ -1929,27 +2095,104 @@ export function App() {
                     })}
                   </div>
 
-                  {/* Active Track Expanded Piano Roll */}
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 12px", background: "#10141f", borderBottom: "1px solid var(--border)" }}>
-                    <div className="row" style={{ gap: 8 }}>
-                      <strong style={{ fontSize: 12.5 }}>
-                        {layerMeta[activeLayerRole].icon} {layerMeta[activeLayerRole].name}
-                      </strong>
-                      <span style={{ fontSize: 11, color: "var(--muted)" }}>展开编辑中 · 绿点为本调安全音</span>
+                  {/* Active Track Expanded Piano Roll Header + Per-Track Mixer */}
+                  <div className="active-track-bar" onClick={(e) => e.stopPropagation()}>
+                    <div className="row" style={{ gap: 7, minWidth: 0 }}>
+                      <span
+                        className="track-color-dot"
+                        style={{ background: currentLayer.color ?? layerMeta[activeLayerRole].color }}
+                      />
+                      <span>{layerMeta[activeLayerRole].icon}</span>
+                      <input
+                        className="track-name-input"
+                        value={currentLayer.name}
+                        disabled={handoff.compositionFrozen}
+                        title="点击重命名此音轨"
+                        onChange={(e) =>
+                          handleUpdateMidiTrack(currentLayer.id, { name: e.target.value || currentLayer.name })
+                        }
+                      />
+                      <select
+                        className="track-mini-select"
+                        value={currentLayer.instrumentPalette ?? ""}
+                        title="为此音轨单独指定乐器音色（留空则跟随全局音色）"
+                        onChange={(e) =>
+                          handleUpdateMidiTrack(currentLayer.id, {
+                            instrumentPalette: (e.target.value || undefined) as TrackSoundPalette | undefined,
+                          })
+                        }
+                      >
+                        <option value="">跟随全局 ({SOUND_PALETTE_META[soundPalette].shortLabel})</option>
+                        {(Object.keys(SOUND_PALETTE_META) as SoundPalette[]).map((pKey) => (
+                          <option key={pKey} value={pKey}>
+                            {SOUND_PALETTE_META[pKey].icon} {SOUND_PALETTE_META[pKey].shortLabel}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                    <div className="row" style={{ gap: 6 }}>
+
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                       {hoveredNote && (
-                        <span style={{ fontSize: 11.5, color: "#cbd5e1" }}>
-                          🎵 <strong>{hoveredNote.pitchName}</strong>：{hoveredNote.explanation}
+                        <span style={{ fontSize: 11, color: "#cbd5e1", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          🎵 <strong>{hoveredNote.pitchName}</strong> {hoveredNote.explanation}
                         </span>
                       )}
+                      <label className="track-slider-wrap" title="音轨音量">
+                        <span>🔊</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={150}
+                          value={Math.round((currentLayer.gain ?? 1) * 100)}
+                          onChange={(e) =>
+                            handleUpdateMidiTrack(currentLayer.id, { gain: Number(e.target.value) / 100 })
+                          }
+                        />
+                      </label>
+                      <label className="track-slider-wrap" title="左右声像 (Pan)">
+                        <span>{Math.abs(currentLayer.pan ?? 0) < 0.05 ? "C" : (currentLayer.pan ?? 0) < 0 ? "L" : "R"}</span>
+                        <input
+                          type="range"
+                          min={-100}
+                          max={100}
+                          value={Math.round((currentLayer.pan ?? 0) * 100)}
+                          onChange={(e) =>
+                            handleUpdateMidiTrack(currentLayer.id, { pan: Number(e.target.value) / 100 })
+                          }
+                        />
+                      </label>
+                      <button
+                        className={`ms-btn ${currentLayer.solo ? "solo-on" : ""}`}
+                        title="独奏此音轨 (Solo)"
+                        onClick={() => handleUpdateMidiTrack(currentLayer.id, { solo: !currentLayer.solo })}
+                      >
+                        S
+                      </button>
+                      <button
+                        className={`ms-btn ${currentLayer.muted ? "mute-on" : ""}`}
+                        title="静音此音轨 (Mute)"
+                        onClick={(e) => toggleLayerMute(currentLayer.id, e)}
+                      >
+                        M
+                      </button>
                       <button
                         className="gear-btn"
-                        style={{ padding: "3px 8px", fontSize: 11.5 }}
-                        onClick={(e) => toggleLayerMute(activeLayerRole, e)}
+                        disabled={handoff.compositionFrozen}
+                        title="复制此音轨"
+                        onClick={(e) => handleDuplicateMidiTrack(currentLayer.id, e)}
                       >
-                        {currentLayer.muted ? "🔇 已静音" : "🔊 开启"}
+                        ⧉
                       </button>
+                      {project.layers.length > 1 && (
+                        <button
+                          className="gear-btn"
+                          disabled={handoff.compositionFrozen}
+                          title="删除此音轨"
+                          onClick={(e) => handleRemoveMidiTrack(currentLayer.id, e)}
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2055,76 +2298,263 @@ export function App() {
                     })}
                   </div>
 
-                  {/* 3 Collapsed Mini-Tracks (Click ANY to expand & inspect full texture!) */}
-                  <div className="mini-stack">
-                    {collapsedRoles.map((role) => {
-                      const layer = project.layers.find((l) => l.role === role)!;
-                      const meta = layerMeta[role];
-                      const secNotes = layer.notes.filter(
-                        (n) =>
-                          n.startTick >= activeBounds.startTick &&
-                          n.startTick < activeBounds.endTick,
-                      );
-                      const minMidi = Math.min(...LAYER_PITCH_ROWS[role]);
-                      const maxMidi = Math.max(...LAYER_PITCH_ROWS[role]);
-                      return (
-                        <div
-                          key={role}
-                          className="mini-track-row"
-                          onClick={() => setActiveLayerRole(role)}
-                          title={`点击展开编辑「${meta.name}」`}
-                        >
-                          <div className="mini-track-head">
-                            <span style={{ opacity: layer.muted ? 0.45 : 1 }}>
-                              {meta.icon} {meta.name}
-                            </span>
-                            <button
-                              className="gear-btn"
-                              onClick={(e) => toggleLayerMute(role, e)}
-                              title="静音 / 取消静音"
-                            >
-                              {layer.muted ? "🔇" : "🔊"}
-                            </button>
-                          </div>
-                          <div className="mini-lane">
-                            {secNotes.map((n) => {
-                              const leftPct =
-                                ((n.startTick - activeBounds.startTick) /
-                                  Math.max(1, activeBounds.lengthTicks)) *
-                                100;
-                              const widthPct = Math.max(
-                                1.2,
-                                (Math.min(n.durationTicks, activeBounds.endTick - n.startTick) /
-                                  Math.max(1, activeBounds.lengthTicks)) *
-                                  100,
-                              );
-                              const yNorm =
-                                (n.midi - minMidi) / Math.max(1, maxMidi - minMidi);
-                              const topPx = Math.round((1 - Math.max(0, Math.min(1, yNorm))) * 20 + 2);
-                              return (
-                                <span
-                                  key={n.id}
-                                  className="mini-note-bar"
-                                  style={{
-                                    left: `${leftPct}%`,
-                                    width: `${widthPct}%`,
-                                    top: topPx,
-                                    background: meta.color,
-                                    opacity: layer.muted ? 0.2 : 0.82,
-                                  }}
-                                />
-                              );
-                            })}
-                            {playheadPctInSection !== null && (
-                              <span
-                                className="mini-playhead"
-                                style={{ left: `${playheadPctInSection}%` }}
-                              />
-                            )}
-                          </div>
+                  {/* Multi-Track Arrangement Dock + External Audio Tracks (Drag & Drop WAV/MP3/OGG) */}
+                  <div
+                    className={`mini-stack ${dragOverAudio ? "drag-over" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverAudio(true);
+                    }}
+                    onDragLeave={() => setDragOverAudio(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverAudio(false);
+                      if (e.dataTransfer.files?.length) {
+                        void handleImportAudioFiles(e.dataTransfer.files);
+                      }
+                    }}
+                  >
+                    <div className="mini-dock-bar" onClick={(e) => e.stopPropagation()}>
+                      <span className="mini-dock-title">
+                        多轨混音编排（{project.layers.length} 乐器轨
+                        {audioTracks.length > 0 ? ` · ${audioTracks.length} 音频轨` : ""} · 拖入 WAV/MP3 可直接叠轨）
+                      </span>
+                      <div className="row" style={{ gap: 6 }}>
+                        <div className="pop-anchor">
+                          <button
+                            className="gear-btn mini-add-btn"
+                            disabled={handoff.compositionFrozen}
+                            onClick={() => setOpenMenu((m) => (m === "add-track" ? null : "add-track"))}
+                          >
+                            ＋ 新增乐器轨 ▾
+                          </button>
+                          {openMenu === "add-track" && (
+                            <div className="popover popover-up" style={{ minWidth: 240 }}>
+                              <span className="pop-title">选择要叠加的独立音轨</span>
+                              {EXTRA_TRACK_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  className="btn"
+                                  style={{ justifyContent: "space-between", fontSize: 12 }}
+                                  onClick={() => handleAddMidiTrack(preset)}
+                                >
+                                  <span>
+                                    {preset.icon} {preset.name}
+                                  </span>
+                                  <span style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                                    {SOUND_PALETTE_META[preset.instrumentPalette].shortLabel}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      );
-                    })}
+                        <button
+                          className="gear-btn mini-add-btn"
+                          onClick={() => triggerAudioFilePicker()}
+                          title="导入外部人声、真实乐器或雨声环境音频轨（WAV / MP3 / OGG）"
+                        >
+                          🎙️ 导入音频轨
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mini-tracks-list">
+                      {collapsedLayers.map((layer) => {
+                        const meta = layerMeta[layer.role];
+                        const trackColor = layer.color ?? meta.color;
+                        const secNotes = layer.notes.filter(
+                          (n) =>
+                            n.startTick >= activeBounds.startTick &&
+                            n.startTick < activeBounds.endTick,
+                        );
+                        const minMidi = Math.min(...LAYER_PITCH_ROWS[layer.role]);
+                        const maxMidi = Math.max(...LAYER_PITCH_ROWS[layer.role]);
+                        const palBadge = layer.instrumentPalette
+                          ? SOUND_PALETTE_META[layer.instrumentPalette].icon
+                          : "";
+                        return (
+                          <div
+                            key={layer.id}
+                            className="mini-track-row"
+                            onClick={() => setActiveLayerId(layer.id)}
+                            title={`点击展开编辑「${layer.name}」`}
+                          >
+                            <div className="mini-track-head" onClick={(e) => e.stopPropagation()}>
+                              <span
+                                className="mini-track-name"
+                                style={{ opacity: layer.muted ? 0.45 : 1 }}
+                                onClick={() => setActiveLayerId(layer.id)}
+                              >
+                                <i className="track-color-dot" style={{ background: trackColor }} />
+                                {palBadge || meta.icon} {layer.name}
+                              </span>
+                              <div className="row" style={{ gap: 3, flexShrink: 0 }}>
+                                <button
+                                  className={`ms-btn xs ${layer.solo ? "solo-on" : ""}`}
+                                  title="独奏 (Solo)"
+                                  onClick={() => handleUpdateMidiTrack(layer.id, { solo: !layer.solo })}
+                                >
+                                  S
+                                </button>
+                                <button
+                                  className={`ms-btn xs ${layer.muted ? "mute-on" : ""}`}
+                                  title="静音 (Mute)"
+                                  onClick={(e) => toggleLayerMute(layer.id, e)}
+                                >
+                                  M
+                                </button>
+                              </div>
+                            </div>
+                            <div className="mini-lane">
+                              {secNotes.map((n) => {
+                                const leftPct =
+                                  ((n.startTick - activeBounds.startTick) /
+                                    Math.max(1, activeBounds.lengthTicks)) *
+                                  100;
+                                const widthPct = Math.max(
+                                  1.2,
+                                  (Math.min(n.durationTicks, activeBounds.endTick - n.startTick) /
+                                    Math.max(1, activeBounds.lengthTicks)) *
+                                    100,
+                                );
+                                const yNorm =
+                                  (n.midi - minMidi) / Math.max(1, maxMidi - minMidi);
+                                const topPx = Math.round((1 - Math.max(0, Math.min(1, yNorm))) * 20 + 2);
+                                return (
+                                  <span
+                                    key={n.id}
+                                    className="mini-note-bar"
+                                    style={{
+                                      left: `${leftPct}%`,
+                                      width: `${widthPct}%`,
+                                      top: topPx,
+                                      background: trackColor,
+                                      opacity: layer.muted ? 0.2 : 0.85,
+                                    }}
+                                  />
+                                );
+                              })}
+                              {playheadPctInSection !== null && (
+                                <span
+                                  className="mini-playhead"
+                                  style={{ left: `${playheadPctInSection}%` }}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {/* External Imported Audio Tracks (WAV / MP3 / OGG) */}
+                      {audioTracks.map((clip) => {
+                        const loaded = hasLoadedAudioTrackBuffer(clip.id);
+                        const peaks = getAudioTrackWaveformPeaks(clip.id) ?? [];
+                        return (
+                          <div key={clip.id} className="mini-track-row audio-track-row">
+                            <div className="mini-track-head" onClick={(e) => e.stopPropagation()}>
+                              <span
+                                className="mini-track-name"
+                                style={{ opacity: clip.muted ? 0.45 : 1 }}
+                                title={`${clip.fileName} (${clip.durationSec}s)`}
+                              >
+                                <i className="track-color-dot" style={{ background: clip.color }} />
+                                🎙️ {clip.name}
+                              </span>
+                              <div className="row" style={{ gap: 3, flexShrink: 0 }}>
+                                <button
+                                  className={`ms-btn xs ${clip.solo ? "solo-on" : ""}`}
+                                  title="独奏此音频轨"
+                                  onClick={() => handleUpdateAudioTrack(clip.id, { solo: !clip.solo })}
+                                >
+                                  S
+                                </button>
+                                <button
+                                  className={`ms-btn xs ${clip.muted ? "mute-on" : ""}`}
+                                  title="静音此音频轨"
+                                  onClick={() => handleUpdateAudioTrack(clip.id, { muted: !clip.muted })}
+                                >
+                                  M
+                                </button>
+                              </div>
+                            </div>
+                            <div className="mini-lane audio-lane" onClick={(e) => e.stopPropagation()}>
+                              {loaded ? (
+                                <div className="audio-wave-bars" style={{ opacity: clip.muted ? 0.25 : 0.88 }}>
+                                  {peaks.map((pk, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="audio-wave-bar"
+                                      style={{
+                                        height: `${Math.round(pk * 86)}%`,
+                                        background: clip.color,
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                              ) : (
+                                <button
+                                  className="audio-relink-btn"
+                                  onClick={() => triggerAudioFilePicker(clip.id)}
+                                >
+                                  📂 重新关联本地音频文件 ({clip.fileName})
+                                </button>
+                              )}
+
+                              <div className="audio-lane-controls">
+                                <label title="在曲目中的起始偏移（秒）">
+                                  起点
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={0.5}
+                                    value={clip.startSec}
+                                    onChange={(e) =>
+                                      handleUpdateAudioTrack(clip.id, {
+                                        startSec: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                  />
+                                  s
+                                </label>
+                                <button
+                                  className={`audio-loop-btn ${clip.loop ? "on" : ""}`}
+                                  title="循环铺底（适合雨声/风声/黑胶底噪）"
+                                  onClick={() => handleUpdateAudioTrack(clip.id, { loop: !clip.loop })}
+                                >
+                                  🔁 {clip.loop ? "循环" : "单次"}
+                                </button>
+                                <input
+                                  type="range"
+                                  className="audio-gain-mini"
+                                  min={0}
+                                  max={150}
+                                  title={`音量 ${Math.round(clip.gain * 100)}%`}
+                                  value={Math.round(clip.gain * 100)}
+                                  onChange={(e) =>
+                                    handleUpdateAudioTrack(clip.id, { gain: Number(e.target.value) / 100 })
+                                  }
+                                />
+                                <button
+                                  className="gear-btn"
+                                  title="移除此音频轨"
+                                  onClick={() => handleRemoveAudioTrack(clip.id)}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+
+                              {playheadPctInSection !== null && (
+                                <span
+                                  className="mini-playhead"
+                                  style={{ left: `${playheadPctInSection}%` }}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Compact Roll Brush Footer */}
