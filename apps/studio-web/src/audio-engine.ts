@@ -51,12 +51,14 @@ export interface WebPreviewOptions {
   reverbMix?: number;
   onTickUpdate?: (tick: number) => void;
   onEnded?: () => void;
+  onAudioError?: (message: string) => void;
 }
 
 let activeCtx: AudioContext | null = null;
+let activePlaybackId = 0;
+let activeSessionMaster: GainNode | null = null;
 let stopTimers: number[] = [];
-let reverbBufferCache: AudioBuffer | null = null;
-let reverbCacheSampleRate = 0;
+let reverbIrRawCache: { sampleRate: number; left: Float32Array; right: Float32Array } | null = null;
 
 /**
  * In-memory decoded AudioBuffer registry for user-imported external audio tracks
@@ -121,13 +123,34 @@ export function removeAudioTrackBuffer(trackId: string): void {
 }
 
 function getAudioContext(): AudioContext {
+  const AudioCtxCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxCtor) {
+    throw new Error("当前浏览器不支持 Web Audio API。");
+  }
   if (!activeCtx || activeCtx.state === "closed") {
-    activeCtx = new AudioContext();
+    activeCtx = new AudioCtxCtor();
   }
   if (activeCtx.state === "suspended") {
-    void activeCtx.resume();
+    void activeCtx.resume().catch(() => {});
   }
   return activeCtx;
+}
+
+/**
+ * Call synchronously inside click/tap handlers (especially before `await`) so mobile/desktop
+ * browsers keep the singleton AudioContext unlocked and ready to play immediately.
+ */
+export function unlockWebAudio(): void {
+  try {
+    const ctx = getAudioContext();
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore if unsupported
+  }
 }
 
 function midiToFreq(midi: number): number {
@@ -136,29 +159,32 @@ function midiToFreq(midi: number): number {
 
 /**
  * Pure algorithmic stereo concert-hall impulse response (zero external audio files, 100% MIT).
+ * Caches raw Float32Arrays (never cross-context AudioBuffers) so every AudioContext / OfflineAudioContext
+ * gets a clean, owned AudioBuffer.
  */
 function getProceduralReverbBuffer(ctx: BaseAudioContext): AudioBuffer {
-  if (reverbBufferCache && reverbCacheSampleRate === ctx.sampleRate) {
-    return reverbBufferCache;
-  }
   const durationSec = 2.2;
   const length = Math.floor(ctx.sampleRate * durationSec);
-  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
-
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let lp = 0;
-    let seed = ch === 0 ? 1337 : 7919;
-    for (let i = 0; i < length; i++) {
-      seed = (seed * 16807) % 2147483647;
-      const white = (seed / 2147483647) * 2 - 1;
-      lp = lp * 0.74 + white * 0.26;
-      const env = Math.pow(1 - i / length, 2.7);
-      data[i] = lp * env * 0.68;
+  if (!reverbIrRawCache || reverbIrRawCache.sampleRate !== ctx.sampleRate) {
+    const left = new Float32Array(length);
+    const right = new Float32Array(length);
+    for (let ch = 0; ch < 2; ch++) {
+      const target = ch === 0 ? left : right;
+      let lp = 0;
+      let seed = ch === 0 ? 1337 : 7919;
+      for (let i = 0; i < length; i++) {
+        seed = (seed * 16807) % 2147483647;
+        const white = (seed / 2147483647) * 2 - 1;
+        lp = lp * 0.74 + white * 0.26;
+        const env = Math.pow(1 - i / length, 2.7);
+        target[i] = lp * env * 0.68;
+      }
     }
+    reverbIrRawCache = { sampleRate: ctx.sampleRate, left, right };
   }
-  reverbBufferCache = buffer;
-  reverbCacheSampleRate = ctx.sampleRate;
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  buffer.getChannelData(0).set(reverbIrRawCache.left);
+  buffer.getChannelData(1).set(reverbIrRawCache.right);
   return buffer;
 }
 
@@ -433,14 +459,33 @@ function scheduleVoice(
 }
 
 export function stopWebPreview(): void {
+  activePlaybackId += 1;
   for (const id of stopTimers) {
     window.clearTimeout(id);
     window.clearInterval(id);
   }
   stopTimers = [];
-  if (activeCtx && activeCtx.state === "running") {
-    void activeCtx.close();
-    activeCtx = null;
+  if (activeSessionMaster && activeCtx) {
+    try {
+      const now = activeCtx.currentTime;
+      activeSessionMaster.gain.cancelScheduledValues(now);
+      activeSessionMaster.gain.setTargetAtTime(0.0001, now, 0.012);
+      const oldNode = activeSessionMaster;
+      window.setTimeout(() => {
+        try {
+          oldNode.disconnect();
+        } catch {
+          // already disconnected
+        }
+      }, 60);
+    } catch {
+      try {
+        activeSessionMaster.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    activeSessionMaster = null;
   }
 }
 
@@ -453,15 +498,22 @@ export function playPreviewNote(
   const ctx = getAudioContext();
   const palette = options?.soundPalette ?? "felt-piano";
   const reverbMix = options?.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
-  const bus = createMasterBus(ctx, reverbMix);
-  scheduleVoice(ctx, bus.input, {
-    midi,
-    role,
-    startTime: ctx.currentTime,
-    durationSec,
-    velocity: options?.velocity ?? 90,
-    palette,
-  });
+  const trigger = () => {
+    const bus = createMasterBus(ctx, reverbMix);
+    scheduleVoice(ctx, bus.input, {
+      midi,
+      role,
+      startTime: ctx.currentTime + 0.01,
+      durationSec,
+      velocity: options?.velocity ?? 90,
+      palette,
+    });
+  };
+  if (ctx.state === "running") {
+    trigger();
+  } else {
+    void ctx.resume().then(trigger).catch(() => {});
+  }
 }
 
 function computeProjectTotalTicks(project: OmpProject): number {
@@ -626,10 +678,19 @@ export function playProjectWebPreview(
       : (onTickUpdateOrOptions ?? {});
 
   stopWebPreview();
-  const ctx = getAudioContext();
+  const myPlaybackId = activePlaybackId;
+
+  let ctx: AudioContext;
+  try {
+    ctx = getAudioContext();
+  } catch (err) {
+    opts.onAudioError?.((err as Error).message);
+    opts.onEnded?.();
+    return;
+  }
+
   const palette: SoundPalette = opts.soundPalette ?? "felt-piano";
   const reverbMix = opts.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
-  const bus = createMasterBus(ctx, reverbMix);
 
   const totalTicks = computeProjectTotalTicks(project);
   const rangeStart = Math.max(0, opts.startTick ?? 0);
@@ -638,48 +699,77 @@ export function playProjectWebPreview(
   const tickToSec = (tick: number) => (tick / project.ppq) * (60 / project.bpm);
   const rangeSec = tickToSec(rangeTicks);
 
-  const schedulePass = (passWallStart: number) => {
-    if (!activeCtx || activeCtx !== ctx) return;
-    scheduleProjectPass(ctx, bus, project, {
-      passStartSec: passWallStart,
-      rangeStart,
-      rangeEnd,
-      palette,
-    });
-
-    if (opts.loop) {
-      const nextStart = passWallStart + rangeSec;
-      const delayMs = Math.max(40, (nextStart - ctx.currentTime - 0.12) * 1000);
-      const loopTimer = window.setTimeout(() => schedulePass(nextStart), delayMs);
-      stopTimers.push(loopTimer);
-    }
-  };
-
-  const firstStartWall = ctx.currentTime + 0.05;
-  schedulePass(firstStartWall);
-
-  const intervalId = window.setInterval(() => {
-    if (!activeCtx || activeCtx !== ctx) {
-      window.clearInterval(intervalId);
+  const beginPlaying = () => {
+    if (activePlaybackId !== myPlaybackId) return;
+    if (ctx.state !== "running") {
+      opts.onAudioError?.("浏览器暂停了音频播放，请再点一次「▶ 试听」或检查标签页是否静音。");
+      opts.onEnded?.();
       return;
     }
-    const elapsed = Math.max(0, ctx.currentTime - firstStartWall);
-    if (opts.loop) {
-      const modElapsed = elapsed % rangeSec;
-      const curTick = rangeStart + (modElapsed / 60) * project.bpm * project.ppq;
-      opts.onTickUpdate?.(curTick);
-    } else {
-      const curTick = rangeStart + (elapsed / 60) * project.bpm * project.ppq;
-      opts.onTickUpdate?.(curTick);
-      if (elapsed >= rangeSec + 0.25) {
-        window.clearInterval(intervalId);
-        stopWebPreview();
-        opts.onTickUpdate?.(rangeStart);
-        opts.onEnded?.();
+
+    const sessionMaster = ctx.createGain();
+    sessionMaster.gain.setValueAtTime(1.0, ctx.currentTime);
+    sessionMaster.connect(ctx.destination);
+    activeSessionMaster = sessionMaster;
+
+    const bus = createMasterBus(ctx, reverbMix, sessionMaster);
+
+    const schedulePass = (passWallStart: number) => {
+      if (activePlaybackId !== myPlaybackId) return;
+      scheduleProjectPass(ctx, bus, project, {
+        passStartSec: passWallStart,
+        rangeStart,
+        rangeEnd,
+        palette,
+      });
+
+      if (opts.loop) {
+        const nextStart = passWallStart + rangeSec;
+        const delayMs = Math.max(40, (nextStart - ctx.currentTime - 0.12) * 1000);
+        const loopTimer = window.setTimeout(() => schedulePass(nextStart), delayMs);
+        stopTimers.push(loopTimer);
       }
-    }
-  }, 36);
-  stopTimers.push(intervalId);
+    };
+
+    const firstStartWall = ctx.currentTime + 0.04;
+    schedulePass(firstStartWall);
+
+    const intervalId = window.setInterval(() => {
+      if (activePlaybackId !== myPlaybackId) {
+        window.clearInterval(intervalId);
+        return;
+      }
+      const elapsed = Math.max(0, ctx.currentTime - firstStartWall);
+      if (opts.loop) {
+        const modElapsed = elapsed % rangeSec;
+        const curTick = rangeStart + (modElapsed / 60) * project.bpm * project.ppq;
+        opts.onTickUpdate?.(curTick);
+      } else {
+        const curTick = rangeStart + (elapsed / 60) * project.bpm * project.ppq;
+        opts.onTickUpdate?.(curTick);
+        if (elapsed >= rangeSec + 0.25) {
+          window.clearInterval(intervalId);
+          stopWebPreview();
+          opts.onTickUpdate?.(rangeStart);
+          opts.onEnded?.();
+        }
+      }
+    }, 36);
+    stopTimers.push(intervalId);
+  };
+
+  if (ctx.state === "running") {
+    beginPlaying();
+  } else {
+    void ctx
+      .resume()
+      .then(() => beginPlaying())
+      .catch(() => {
+        if (activePlaybackId !== myPlaybackId) return;
+        opts.onAudioError?.("浏览器拦截了自动发声，请直接点击「▶ 试听」按钮即可发声。");
+        opts.onEnded?.();
+      });
+  }
 }
 
 /**

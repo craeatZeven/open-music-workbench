@@ -69,6 +69,7 @@ import {
   removeAudioTrackBuffer,
   renderProjectToWavBytes,
   stopWebPreview,
+  unlockWebAudio,
   type SoundPalette,
 } from "./audio-engine.js";
 import { QuickStudio } from "./quick/QuickStudio.js";
@@ -473,6 +474,7 @@ export function App() {
     overrideReverb = reverbMix,
     overrideSecId = selectedSectionId,
   ) {
+    unlockWebAudio();
     setAuditioningCardId(null);
     const bounds = getAllSectionTickBounds(targetProj);
     const curSecBounds = bounds.find((b) => b.section.id === overrideSecId) ?? bounds[0]!;
@@ -485,6 +487,7 @@ export function App() {
       reverbMix: overrideReverb,
       onTickUpdate: (t) => setPlayTick(t),
       onEnded: () => setIsPlaying(false),
+      onAudioError: (msg) => showToast(`🔇 ${msg}`),
     });
   }
 
@@ -553,6 +556,7 @@ export function App() {
   // AI Music Agent Execution (Local CLI Antigravity/Claude OR Built-in Offline Engine)
   async function executeAgentPrompt(promptOverride?: string, forceOffline = false) {
     if (handoff.compositionFrozen || agentBusy) return;
+    unlockWebAudio();
     const text = (promptOverride ?? agentInput).trim();
     if (!text) return;
     const nextSeed = agentSeed + 1;
@@ -717,6 +721,7 @@ export function App() {
 
   async function handleQuickGenerateIdea(ideaText: string) {
     if (handoff.compositionFrozen || agentBusy) return;
+    unlockWebAudio();
     const trimmed = ideaText.trim();
     if (!trimmed) return;
     setLastQuickIdea(trimmed);
