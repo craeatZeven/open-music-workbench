@@ -72,7 +72,11 @@ import {
   unlockWebAudio,
   type SoundPalette,
 } from "./audio-engine.js";
+import { InstrumentHubModal } from "./instruments/InstrumentHubModal.js";
+import { OpenAudioSourceWall } from "./instruments/OpenAudioSourceWall.js";
 import { QuickStudio } from "./quick/QuickStudio.js";
+import { SAMPLE_INSTRUMENT_MAP, parseGmInstrumentId } from "./sample-bank.js";
+import { getSf2PresetLabel } from "./sf2-loader.js";
 
 type ActiveTab = "compose" | "bom" | "qc" | "showcase";
 type PlayScope = "full" | "section-loop" | "full-loop";
@@ -205,6 +209,7 @@ export function App() {
     "export" | "sound" | "section-gear" | "glossary" | "add-track" | null
   >(null);
   const [showKeyboard, setShowKeyboard] = useState<boolean>(false);
+  const [instrumentHubOpen, setInstrumentHubOpen] = useState<boolean>(false);
   const [audioWaveVersion, setAudioWaveVersion] = useState<number>(0);
   const [dragOverAudio, setDragOverAudio] = useState<boolean>(false);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1002,7 +1007,9 @@ export function App() {
 
   function handleUpdateMidiTrack(
     layerId: string,
-    patch: Partial<Pick<TrackLayer, "name" | "instrumentPalette" | "gain" | "pan" | "muted" | "solo">>,
+    patch: Partial<
+      Pick<TrackLayer, "name" | "instrumentPalette" | "instrumentId" | "gain" | "pan" | "muted" | "solo">
+    >,
   ) {
     const updated = updateMidiTrackLayer(project, layerId, patch);
     void saveProjectToDisk(updated);
@@ -1110,6 +1117,7 @@ export function App() {
         velocity: brushVelocity,
         soundPalette: layer.instrumentPalette ?? soundPalette,
         reverbMix,
+        instrumentId: layer.instrumentId,
       });
       const keepPolyphony = activeLayerRole === "drums" || activeLayerRole === "harmony";
       updatedNotes = [
@@ -1620,6 +1628,7 @@ export function App() {
           }}
           onRemoveAudioTrack={(audioId) => handleRemoveAudioTrack(audioId)}
           onImportAudioClick={() => triggerAudioFilePicker()}
+          onOpenInstrumentHub={() => setInstrumentHubOpen(true)}
           onUndo={handleUndo}
           onExportWav={(loop) => void handleExportWav(loop)}
           onCopyShareLink={() => void handleCopyShareLink()}
@@ -2137,6 +2146,19 @@ export function App() {
                           </option>
                         ))}
                       </select>
+                      <button
+                        className="gear-btn mini-add-btn"
+                        title="从 36+ 种内置真实乐器或外部 .sf2 文件为此音轨装配独立音源"
+                        onClick={() => setInstrumentHubOpen(true)}
+                      >
+                        🎻{" "}
+                        {(() => {
+                          if (!currentLayer.instrumentId) return "36+乐器/SF2";
+                          const gm = parseGmInstrumentId(currentLayer.instrumentId);
+                          if (gm) return SAMPLE_INSTRUMENT_MAP[gm].name;
+                          return getSf2PresetLabel(currentLayer.instrumentId) ?? "自定义 SF2";
+                        })()}
+                      </button>
                     </div>
 
                     <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
@@ -2903,16 +2925,18 @@ export function App() {
       {/* ==================== STAGE 2: TRUE SOUND & LICENSE BOM ==================== */}
       {studioMode === "expert" && tab === "bom" && !lock && (
         <div className="panel">
-          <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色制作与开源版权管家</h2>
+          <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色筛选库与开源版权管家</h2>
+          <OpenAudioSourceWall onOpenInstrumentHub={() => setInstrumentHubOpen(true)} />
           <div className="alert">
-            🌐 当前为**纯网页在线模式**：阶段 1 全部作曲、AI 配乐搭档、灵感卡片与直链分享均可直接使用。如需把谱子交给本机免费开源 DAW（Ardour + Sfizz 加载 VSCO 2 / Salamander 钢琴）并自动扫描开源版权合规清单，请在本机运行 <code>pnpm dev</code>。
+            🌐 当前为**纯网页在线模式**：上方全部 36+ 真实乐器采样、外部 <code>.sf2</code> 音源导入与开源音源筛选导航均可直接使用。如需把谱子交给本机免费开源 DAW（Ardour + Sfizz）并自动扫描本机工程生成版权合规清单，请在本机运行 <code>pnpm dev</code>。
           </div>
         </div>
       )}
 
       {studioMode === "expert" && tab === "bom" && lock && bomReport && (
         <div className="panel">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <OpenAudioSourceWall onOpenInstrumentHub={() => setInstrumentHubOpen(true)} />
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 6 }}>
             <div>
               <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色制作（Ardour）与开源版权管家</h2>
               <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
@@ -3240,6 +3264,23 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* 36+ Real Instruments & Local .sf2 SoundFont Hub */}
+      <InstrumentHubModal
+        open={instrumentHubOpen}
+        layers={project.layers}
+        initialTargetLayerId={currentLayer.id}
+        onClose={() => setInstrumentHubOpen(false)}
+        onAssignInstrument={(layerId, instrumentId, displayName) => {
+          handleUpdateMidiTrack(layerId, { instrumentId });
+          showToast(
+            instrumentId
+              ? `🎻 已为音轨装配真实音源：${displayName}`
+              : `✓ 已恢复跟随全局音色`,
+          );
+        }}
+        onToast={showToast}
+      />
 
       {/* Unified Floating Bottom Toast */}
       {toastMsg && <div className="toast">{toastMsg}</div>}

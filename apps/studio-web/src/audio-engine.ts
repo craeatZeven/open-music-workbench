@@ -6,10 +6,14 @@ import {
 } from "@omp/core";
 import {
   ensureProjectSamplesLoaded,
+  loadSampleInstrument,
+  parseGmInstrumentId,
   pickNearestSampleForMidi,
   preloadPaletteSamples,
   resolveSampleInstrument,
+  SAMPLE_INSTRUMENT_MAP,
 } from "./sample-bank.js";
+import { resolveSf2SampleForNote } from "./sf2-loader.js";
 
 export type SoundPalette = StudioSoundPalette;
 
@@ -242,17 +246,54 @@ function scheduleVoice(
     durationSec: number;
     velocity: number;
     palette: SoundPalette;
+    instrumentId?: string;
   },
 ): void {
-  const { midi, role, startTime, durationSec, velocity, palette } = params;
+  const { midi, role, startTime, durationSec, velocity, palette, instrumentId } = params;
   const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
   const dur = Math.max(0.09, durationSec);
 
-  // Prefer real studio-sampled FluidR3_GM acoustic/orchestral instruments whenever loaded!
-  const sampleInst = resolveSampleInstrument(palette, role);
+  // 0. If track is bound to a user-loaded local SoundFont 2 (.sf2) preset, render its exact sample zone!
+  if (instrumentId && instrumentId.startsWith("sf2:")) {
+    const sf2Hit = resolveSf2SampleForNote(ctx, instrumentId, midi, velocity);
+    if (sf2Hit) {
+      const src = ctx.createBufferSource();
+      src.buffer = sf2Hit.buffer;
+      src.playbackRate.setValueAtTime(sf2Hit.playbackRate, startTime);
+      if (sf2Hit.loop) {
+        src.loop = true;
+        src.loopStart = sf2Hit.loopStartSec;
+        src.loopEnd = sf2Hit.loopEndSec;
+      }
+
+      const gain = ctx.createGain();
+      const roleBalance = role === "harmony" ? 0.56 : role === "bass" ? 0.86 : 0.92;
+      const peak = velNorm * roleBalance;
+      const holdEnd = startTime + dur;
+      const stopAt = sf2Hit.loop
+        ? holdEnd + sf2Hit.releaseSec
+        : Math.min(
+            startTime + sf2Hit.buffer.duration / Math.max(0.2, sf2Hit.playbackRate),
+            holdEnd + sf2Hit.releaseSec,
+          );
+
+      gain.gain.setValueAtTime(0.0008, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + 0.008);
+      gain.gain.setValueAtTime(peak, Math.max(startTime + 0.01, holdEnd));
+      gain.gain.exponentialRampToValueAtTime(0.0008, Math.max(holdEnd + 0.04, stopAt));
+
+      src.connect(gain).connect(dest);
+      src.start(startTime);
+      src.stop(Math.max(startTime + 0.12, stopAt + 0.03));
+      return;
+    }
+  }
+
+  // 1. Prefer real studio-sampled FluidR3_GM acoustic/orchestral instruments whenever loaded!
+  const sampleInst = resolveSampleInstrument(palette, role, instrumentId);
   if (sampleInst) {
     const sampleMidi =
-      role === "drums"
+      role === "drums" && !instrumentId
         ? midi <= 37
           ? 36
           : midi <= 40
@@ -551,12 +592,16 @@ export function playPreviewNote(
   midi: number,
   role: LayerRole = "melody",
   durationSec = 0.5,
-  options?: { velocity?: number; soundPalette?: SoundPalette; reverbMix?: number },
+  options?: { velocity?: number; soundPalette?: SoundPalette; reverbMix?: number; instrumentId?: string },
 ): void {
   const ctx = getAudioContext();
   const palette = options?.soundPalette ?? "felt-piano";
   const reverbMix = options?.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
-  void preloadPaletteSamples(ctx, palette);
+  const gmInst = parseGmInstrumentId(options?.instrumentId);
+  const readyPromise = gmInst
+    ? loadSampleInstrument(ctx, gmInst)
+    : preloadPaletteSamples(ctx, palette);
+
   const trigger = () => {
     const bus = createMasterBus(ctx, reverbMix);
     scheduleVoice(ctx, bus.input, {
@@ -566,13 +611,52 @@ export function playPreviewNote(
       durationSec,
       velocity: options?.velocity ?? 90,
       palette,
+      instrumentId: options?.instrumentId,
     });
   };
   if (ctx.state === "running") {
-    trigger();
+    void readyPromise.then(trigger).catch(trigger);
   } else {
-    void ctx.resume().then(trigger).catch(() => {});
+    void ctx
+      .resume()
+      .then(() => readyPromise)
+      .then(trigger)
+      .catch(() => {});
   }
+}
+
+/**
+ * Plays a short 3-note melodic phrase to audition any FluidR3_GM instrument or user-loaded .sf2 preset.
+ */
+export async function auditionCustomInstrument(
+  instrumentId: string,
+  baseMidi?: number,
+): Promise<void> {
+  unlockWebAudio();
+  const ctx = getAudioContext();
+  if (ctx.state !== "running") {
+    await ctx.resume();
+  }
+  const gmInst = parseGmInstrumentId(instrumentId);
+  if (gmInst) {
+    await loadSampleInstrument(ctx, gmInst);
+  }
+  const root =
+    baseMidi ?? (gmInst ? SAMPLE_INSTRUMENT_MAP[gmInst].auditionMidi : 64);
+  const phrase = [root, root + 4, root + 7, root + 12];
+  const bus = createMasterBus(ctx, 0.34);
+  const t0 = ctx.currentTime + 0.03;
+  phrase.forEach((m, i) => {
+    scheduleVoice(ctx, bus.input, {
+      midi: Math.max(33, Math.min(88, m)),
+      role: "melody",
+      startTime: t0 + i * 0.22,
+      durationSec: i === phrase.length - 1 ? 0.85 : 0.36,
+      velocity: 92,
+      palette: "felt-piano",
+      instrumentId,
+    });
+  });
 }
 
 export function warmUpSoundPalette(palette: SoundPalette): void {
@@ -662,6 +746,7 @@ function scheduleProjectPass(
         durationSec: tickToSec(clippedTicks) * 0.94,
         velocity: n.velocity,
         palette: layerPalette,
+        instrumentId: layer.instrumentId,
       });
     }
 

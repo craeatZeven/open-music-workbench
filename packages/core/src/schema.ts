@@ -81,6 +81,8 @@ export const TrackLayerSchema = z.object({
   notes: z.array(NoteEventSchema),
   /** Optional per-track instrument override; inherits studio global palette when omitted */
   instrumentPalette: TrackSoundPaletteSchema.optional(),
+  /** Optional fine-grained instrument ID (e.g. "gm:music_box" or "sf2:<bankId>:<presetIdx>") */
+  instrumentId: z.string().min(1).optional(),
   /** Optional per-track channel strip gain (0.0 - 1.5, default 1.0) */
   gain: z.number().min(0).max(1.5).optional(),
   /** Optional per-track stereo pan (-1.0 left to +1.0 right, default 0) */

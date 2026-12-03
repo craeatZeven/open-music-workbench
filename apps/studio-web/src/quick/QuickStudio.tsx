@@ -42,6 +42,7 @@ export interface QuickStudioProps {
   onToggleAudioMute: (audioId: string) => void;
   onRemoveAudioTrack: (audioId: string) => void;
   onImportAudioClick: () => void;
+  onOpenInstrumentHub: () => void;
   onUndo: () => void;
   onExportWav: (seamlessLoop: boolean) => void;
   onCopyShareLink: () => void;
@@ -343,6 +344,14 @@ export function QuickStudio(props: QuickStudioProps) {
                   </button>
                 );
               })}
+              <button
+                className="quick-palette-btn quick-hub-btn"
+                title="浏览 36+ 种真实采样乐器或直接拖入外部 .sf2 免费音源"
+                onClick={props.onOpenInstrumentHub}
+              >
+                <span>🎻</span>
+                <span>36+乐器 / SF2</span>
+              </button>
             </div>
           </div>
 

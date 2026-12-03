@@ -178,7 +178,12 @@ export function removeMidiTrackLayer(project: OmpProject, layerId: string): OmpP
 export function updateMidiTrackLayer(
   project: OmpProject,
   layerId: string,
-  patch: Partial<Pick<TrackLayer, "name" | "instrumentPalette" | "gain" | "pan" | "muted" | "solo" | "color">>,
+  patch: Partial<
+    Pick<
+      TrackLayer,
+      "name" | "instrumentPalette" | "instrumentId" | "gain" | "pan" | "muted" | "solo" | "color"
+    >
+  >,
 ): OmpProject {
   return OmpProjectSchema.parse({
     ...project,
@@ -187,6 +192,9 @@ export function updateMidiTrackLayer(
       const merged: TrackLayer = { ...l, ...patch };
       if ("instrumentPalette" in patch && patch.instrumentPalette === undefined) {
         delete merged.instrumentPalette;
+      }
+      if ("instrumentId" in patch && patch.instrumentId === undefined) {
+        delete merged.instrumentId;
       }
       return merged;
     }),
