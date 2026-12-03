@@ -4,6 +4,12 @@ import {
   type OmpProject,
   type StudioSoundPalette,
 } from "@omp/core";
+import {
+  ensureProjectSamplesLoaded,
+  pickNearestSampleForMidi,
+  preloadPaletteSamples,
+  resolveSampleInstrument,
+} from "./sample-bank.js";
 
 export type SoundPalette = StudioSoundPalette;
 
@@ -13,33 +19,33 @@ export const SOUND_PALETTE_META: Record<
 > = {
   "felt-piano": {
     icon: "🎹",
-    label: "柔和三角钢 · 室内乐",
-    shortLabel: "柔和钢琴",
-    defaultReverb: 0.4,
+    label: "真实三角钢 · 大提琴",
+    shortLabel: "真实钢琴",
+    defaultReverb: 0.36,
   },
   "warm-strings": {
     icon: "🎻",
-    label: "暖弦乐团 · 电影管弦",
-    shortLabel: "暖弦管弦",
-    defaultReverb: 0.48,
+    label: "真实交响弦乐 · 竖琴",
+    shortLabel: "交响弦乐",
+    defaultReverb: 0.44,
   },
   "eastern-pluck": {
     icon: "⛩️",
-    label: "东方拨弦 · 古风竹笛",
-    shortLabel: "东方拨弦",
-    defaultReverb: 0.44,
+    label: "真实尺八竹笛 · 古筝",
+    shortLabel: "古风民乐",
+    defaultReverb: 0.4,
   },
   "scifi-ambient": {
     icon: "🌌",
-    label: "科幻氛围 · 星空铺底",
-    shortLabel: "科幻氛围",
-    defaultReverb: 0.56,
+    label: "真实钢片琴 · 星空铺底",
+    shortLabel: "科幻星空",
+    defaultReverb: 0.52,
   },
   "retro-chiptune": {
     icon: "👾",
-    label: "8-bit 复古 · 像素游戏",
+    label: "8-bit 复古 · 像素芯片",
     shortLabel: "8-bit 复古",
-    defaultReverb: 0.12,
+    defaultReverb: 0.1,
   },
 };
 
@@ -52,6 +58,7 @@ export interface WebPreviewOptions {
   onTickUpdate?: (tick: number) => void;
   onEnded?: () => void;
   onAudioError?: (message: string) => void;
+  onSampleLoading?: (message: string | null) => void;
 }
 
 let activeCtx: AudioContext | null = null;
@@ -240,6 +247,57 @@ function scheduleVoice(
   const { midi, role, startTime, durationSec, velocity, palette } = params;
   const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
   const dur = Math.max(0.09, durationSec);
+
+  // Prefer real studio-sampled FluidR3_GM acoustic/orchestral instruments whenever loaded!
+  const sampleInst = resolveSampleInstrument(palette, role);
+  if (sampleInst) {
+    const sampleMidi =
+      role === "drums"
+        ? midi <= 37
+          ? 36
+          : midi <= 40
+            ? 42
+            : 48
+        : midi;
+    const hit = pickNearestSampleForMidi(sampleInst, sampleMidi);
+    if (hit) {
+      const src = ctx.createBufferSource();
+      src.buffer = hit.buffer;
+      src.playbackRate.setValueAtTime(Math.pow(2, hit.semitoneDelta / 12), startTime);
+
+      const gain = ctx.createGain();
+      const roleBalance =
+        role === "harmony" ? 0.52 : role === "bass" ? 0.84 : role === "drums" ? 0.65 : 0.94;
+      const peak = velNorm * hit.spec.gainScale * roleBalance;
+      const attack = role === "drums" ? 0.004 : sampleInst === "string_ensemble_1" || sampleInst === "pad_2_warm" ? 0.06 : 0.008;
+      const holdEnd = startTime + dur;
+      const stopAt = Math.min(
+        startTime + hit.buffer.duration / Math.max(0.5, Math.pow(2, hit.semitoneDelta / 12)),
+        holdEnd + hit.spec.releaseSec,
+      );
+
+      gain.gain.setValueAtTime(0.0008, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + Math.min(attack, dur * 0.4));
+      gain.gain.setValueAtTime(peak, Math.max(startTime + attack, holdEnd));
+      gain.gain.exponentialRampToValueAtTime(0.0008, Math.max(holdEnd + 0.04, stopAt));
+
+      if (hit.spec.lowpassHz || role === "harmony") {
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(
+          hit.spec.lowpassHz ?? (role === "harmony" ? 3200 : 8000),
+          startTime,
+        );
+        src.connect(lp).connect(gain).connect(dest);
+      } else {
+        src.connect(gain).connect(dest);
+      }
+
+      src.start(startTime);
+      src.stop(Math.max(startTime + 0.12, stopAt + 0.03));
+      return;
+    }
+  }
 
   if (role === "drums") {
     const osc = ctx.createOscillator();
@@ -498,6 +556,7 @@ export function playPreviewNote(
   const ctx = getAudioContext();
   const palette = options?.soundPalette ?? "felt-piano";
   const reverbMix = options?.reverbMix ?? SOUND_PALETTE_META[palette].defaultReverb;
+  void preloadPaletteSamples(ctx, palette);
   const trigger = () => {
     const bus = createMasterBus(ctx, reverbMix);
     scheduleVoice(ctx, bus.input, {
@@ -513,6 +572,15 @@ export function playPreviewNote(
     trigger();
   } else {
     void ctx.resume().then(trigger).catch(() => {});
+  }
+}
+
+export function warmUpSoundPalette(palette: SoundPalette): void {
+  try {
+    const ctx = getAudioContext();
+    void preloadPaletteSamples(ctx, palette);
+  } catch {
+    // ignore
   }
 }
 
@@ -699,13 +767,20 @@ export function playProjectWebPreview(
   const tickToSec = (tick: number) => (tick / project.ppq) * (60 / project.bpm);
   const rangeSec = tickToSec(rangeTicks);
 
-  const beginPlaying = () => {
+  const beginPlaying = async () => {
     if (activePlaybackId !== myPlaybackId) return;
     if (ctx.state !== "running") {
       opts.onAudioError?.("浏览器暂停了音频播放，请再点一次「▶ 试听」或检查标签页是否静音。");
       opts.onEnded?.();
       return;
     }
+
+    // Load real FluidR3_GM acoustic/orchestral samples before scheduling (instant once cached)
+    await ensureProjectSamplesLoaded(ctx, project, palette, (msg) => {
+      opts.onSampleLoading?.(msg);
+    });
+    opts.onSampleLoading?.(null);
+    if (activePlaybackId !== myPlaybackId) return;
 
     const sessionMaster = ctx.createGain();
     sessionMaster.gain.setValueAtTime(1.0, ctx.currentTime);
@@ -759,7 +834,7 @@ export function playProjectWebPreview(
   };
 
   if (ctx.state === "running") {
-    beginPlaying();
+    void beginPlaying();
   } else {
     void ctx
       .resume()
@@ -846,6 +921,10 @@ export async function renderProjectToWavBytes(
   options?.onProgress?.(seamlessLoop ? "正在离线渲染双遍无缝循环音频..." : "正在离线渲染立体声母带...");
 
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
+  await ensureProjectSamplesLoaded(offline, project, palette, (msg) => {
+    options?.onProgress?.(msg);
+  });
+  options?.onProgress?.(seamlessLoop ? "正在离线渲染真实采样无缝循环音频..." : "正在离线渲染真实采样立体声母带...");
   const bus = createMasterBus(offline, reverbMix);
 
   scheduleProjectPass(offline, bus, project, {

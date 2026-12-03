@@ -488,6 +488,9 @@ export function App() {
       onTickUpdate: (t) => setPlayTick(t),
       onEnded: () => setIsPlaying(false),
       onAudioError: (msg) => showToast(`🔇 ${msg}`),
+      onSampleLoading: (msg) => {
+        if (msg) showToast(`🎻 ${msg}`);
+      },
     });
   }
 
@@ -1720,7 +1723,7 @@ export function App() {
                 {openMenu === "sound" && (
                   <div className="popover">
                     <div className="pop-section">
-                      <span className="pop-title">配乐与器乐音色包（纯算法零版权）</span>
+                      <span className="pop-title">真实开源采样音源（FluidR3_GM · CC-BY-3.0，离线自动兜底）</span>
                       {(Object.keys(SOUND_PALETTE_META) as SoundPalette[]).map((pKey) => {
                         const info = SOUND_PALETTE_META[pKey];
                         return (
