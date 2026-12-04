@@ -1,3 +1,4 @@
+import { generateOrchestralExpressionForLayer } from "./arrangement-craft.js";
 import type { OmpProject } from "./schema.js";
 
 export interface MidiNoteUuidMapEntry {
@@ -14,6 +15,8 @@ export type DrumMapTarget = "gm-standard" | "salamander-drumkit" | "drumgizmo-cr
 
 export interface MidiExportOptions {
   drumMapTarget?: DrumMapTarget;
+  /** When true, injects orchestral CC1 (Modulation) & CC11 (Expression) phrase breathing curves */
+  includeExpressionCc?: boolean;
 }
 
 const DRUM_MAP_OFFSETS: Record<DrumMapTarget, Record<number, number>> = {
@@ -192,6 +195,17 @@ export function exportProjectToMidi(
         durationTicks: note.durationTicks,
         lyric: note.lyric,
       });
+    }
+
+    if (options?.includeExpressionCc && layer.role !== "drums" && layer.notes.length > 0) {
+      const expr = generateOrchestralExpressionForLayer(layer, ppq);
+      for (const cc of expr.ccEvents) {
+        trackEvents.push({
+          tick: cc.tick,
+          order: 1,
+          data: [0xb0 | channelIdx, cc.controller & 0x7f, cc.value & 0x7f],
+        });
+      }
     }
 
     tracks.push(buildTrackChunk(trackEvents));
