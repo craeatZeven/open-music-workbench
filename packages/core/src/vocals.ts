@@ -1,0 +1,506 @@
+import { Note } from "tonal";
+import { getSectionTickBounds } from "./motif.js";
+import { OmpProjectSchema, type NoteEvent, type OmpProject } from "./schema.js";
+
+export type VocalLanguage = "auto" | "zh" | "ja" | "en";
+
+export interface LyricNoteBinding {
+  noteId: string;
+  layerId: string;
+  startTick: number;
+  midi: number;
+  lyric: string;
+  phoneme: string;
+}
+
+export interface BindLyricsResult {
+  project: OmpProject;
+  bindings: LyricNoteBinding[];
+  boundCount: number;
+  totalCandidateNotes: number;
+}
+
+export interface OpenUtauExportBundle {
+  ustxText: string;
+  noteCount: number;
+  layerId: string;
+}
+
+export interface DiffSingerSegment {
+  offset: number;
+  text: string;
+  ph_seq: string;
+  note_seq: string;
+  note_dur: string;
+  note_slur: string;
+  f0_timestep: string;
+}
+
+export interface DiffSingerExportBundle {
+  dsJson: string;
+  segments: DiffSingerSegment[];
+  noteCount: number;
+  layerId: string;
+}
+
+/**
+ * Built-in zero-dependency singing lexicon covering high-frequency Chinese lyric characters
+ * (plus full standard Japanese Hiragana/Katakana tables below). Unlisted Hanzi preserve their
+ * literal syllable cleanly and users may always pass explicit pinyin/romaji directly.
+ */
+const ZH_LYRIC_PINYIN: Record<string, string> = {
+  一: "yi", 二: "er", 三: "san", 四: "si", 五: "wu", 六: "liu", 七: "qi", 八: "ba", 九: "jiu", 十: "shi",
+  千: "qian", 万: "wan", 百: "bai", 无: "wu", 不: "bu", 是: "shi", 在: "zai", 有: "you", 的: "de", 了: "le",
+  我: "wo", 你: "ni", 他: "ta", 她: "ta", 它: "ta", 们: "men", 自: "zi", 己: "ji", 谁: "shei", 什: "shen",
+  么: "me", 这: "zhe", 那: "na", 里: "li", 去: "qu", 来: "lai", 回: "hui", 到: "dao", 看: "kan", 听: "ting",
+  说: "shuo", 唱: "chang", 写: "xie", 走: "zou", 跑: "pao", 飞: "fei", 落: "luo", 开: "kai", 关: "guan", 停: "ting",
+  留: "liu", 离: "li", 别: "bie", 散: "san", 聚: "ju", 等: "deng", 望: "wang", 寻: "xun", 找: "zhao", 遇: "yu",
+  见: "jian", 忘: "wang", 记: "ji", 念: "nian", 想: "xiang", 爱: "ai", 恋: "lian", 痛: "tong", 哭: "ku", 笑: "xiao",
+  泪: "lei", 梦: "meng", 醒: "xing", 眠: "mian", 醉: "zui", 愁: "chou", 伤: "shang", 悲: "bei", 喜: "xi", 欢: "huan",
+  暖: "nuan", 冷: "leng", 寒: "han", 凉: "liang", 温: "wen", 柔: "rou", 静: "jing", 默: "mo", 孤: "gu", 独: "du",
+  微: "wei", 轻: "qing", 远: "yuan", 近: "jin", 深: "shen", 浅: "qian", 长: "chang", 短: "duan", 高: "gao", 低: "di",
+  明: "ming", 暗: "an", 亮: "liang", 黑: "hei", 白: "bai", 红: "hong", 蓝: "lan", 青: "qing", 绿: "lv", 金: "jin",
+  银: "yin", 灰: "hui", 紫: "zi", 苍: "cang", 碧: "bi", 素: "su", 淡: "dan", 浓: "nong", 清: "qing", 浊: "zhuo",
+  天: "tian", 空: "kong", 云: "yun", 风: "feng", 雨: "yu", 雪: "xue", 霜: "shuang", 雾: "wu", 露: "lu", 霞: "xia",
+  日: "ri", 月: "yue", 星: "xing", 辰: "chen", 光: "guang", 影: "ying", 昼: "zhou", 夜: "ye", 晨: "chen", 暮: "mu",
+  晓: "xiao", 昏: "hun", 晚: "wan", 朝: "zhao", 夕: "xi", 春: "chun", 夏: "xia", 秋: "qiu", 冬: "dong", 年: "nian",
+  岁: "sui", 时: "shi", 刻: "ke", 秒: "miao", 分: "fen", 瞬: "shun", 间: "jian", 永: "yong", 恒: "heng", 久: "jiu",
+  山: "shan", 水: "shui", 海: "hai", 河: "he", 江: "jiang", 湖: "hu", 溪: "xi", 浪: "lang", 潮: "chao", 岸: "an",
+  林: "lin", 森: "sen", 树: "shu", 竹: "zhu", 花: "hua", 叶: "ye", 草: "cao", 枝: "zhi", 根: "gen", 尘: "chen",
+  沙: "sha", 石: "shi", 路: "lu", 桥: "qiao", 城: "cheng", 街: "jie", 巷: "xiang", 窗: "chuang", 门: "men", 灯: "deng",
+  火: "huo", 烟: "yan", 舟: "zhou", 船: "chuan", 帆: "fan", 钟: "zhong", 鼓: "gu", 琴: "qin", 弦: "xian", 笛: "di",
+  声: "sheng", 音: "yin", 歌: "ge", 曲: "qu", 诗: "shi", 词: "ci", 纸: "zhi", 墨: "mo", 画: "hua", 书: "shu",
+  心: "xin", 魂: "hun", 眼: "yan", 眸: "mou", 眉: "mei", 手: "shou", 指: "zhi", 怀: "huai", 胸: "xiong", 入: "ru",
+  人: "ren", 世: "shi", 界: "jie", 归: "gui", 途: "tu", 旅: "lv", 客: "ke",
+  起: "qi", 吹: "chui", 飘: "piao", 洒: "sa", 映: "ying", 照: "zhao", 闪: "shan", 烁: "shuo", 燃: "ran", 烧: "shao",
+  融: "rong", 化: "hua", 沉: "chen", 浮: "fu", 摇: "yao", 曳: "ye", 旋: "xuan", 转: "zhuan", 追: "zhui", 随: "sui",
+  守: "shou", 护: "hu", 抱: "bao", 牵: "qian", 放: "fang", 给: "gei", 与: "yu", 同: "tong", 行: "xing", 伴: "ban",
+  如: "ru", 若: "ruo", 似: "si", 像: "xiang", 当: "dang", 又: "you", 再: "zai", 还: "hai", 也: "ye", 都: "dou",
+  只: "zhi", 仍: "reng", 终: "zhong", 将: "jiang", 会: "hui", 能: "neng", 愿: "yuan", 请: "qing", 让: "rang", 把: "ba",
+  向: "xiang", 往: "wang", 过: "guo", 穿: "chuan", 越: "yue", 满: "man", 尽: "jin", 寂: "ji",
+  寞: "mo", 荒: "huang", 野: "ye", 庭: "ting", 院: "yuan", 古: "gu", 刹: "cha", 殿: "dian", 堂: "tang", 塔: "ta",
+};
+
+const JA_YOON_DIGRAPHS: Record<string, string> = {
+  きゃ: "kya", きゅ: "kyu", きょ: "kyo", ぎゃ: "gya", ぎゅ: "gyu", ぎょ: "gyo",
+  しゃ: "sha", しゅ: "shu", しょ: "sho", じゃ: "ja", じゅ: "ju", じょ: "jo",
+  ちゃ: "cha", ちゅ: "chu", ちょ: "cho", にゃ: "nya", にゅ: "nyu", にょ: "nyo",
+  ひゃ: "hya", ひゅ: "hyu", ひょ: "hyo", びゃ: "bya", びゅ: "byu", びょ: "byo",
+  ぴゃ: "pya", ぴゅ: "pyu", ぴょ: "pyo", みゃ: "mya", みゅ: "myu", みょ: "myo",
+  りゃ: "rya", りゅ: "ryu", りょ: "ryo",
+};
+
+const JA_HIRAGANA_MAP: Record<string, string> = {
+  あ: "a", い: "i", う: "u", え: "e", お: "o",
+  か: "ka", き: "ki", く: "ku", け: "ke", こ: "ko",
+  さ: "sa", し: "shi", す: "su", せ: "se", そ: "so",
+  た: "ta", ち: "chi", つ: "tsu", て: "te", と: "to",
+  な: "na", に: "ni", ぬ: "nu", ね: "ne", の: "no",
+  は: "ha", ひ: "hi", ふ: "fu", へ: "he", ほ: "ho",
+  ま: "ma", み: "mi", む: "mu", め: "me", も: "mo",
+  や: "ya", ゆ: "yu", よ: "yo",
+  ら: "ra", り: "ri", る: "ru", れ: "re", ろ: "ro",
+  わ: "wa", を: "o", ん: "n",
+  が: "ga", ぎ: "gi", ぐ: "gu", げ: "ge", ご: "go",
+  ざ: "za", じ: "ji", ず: "zu", ぜ: "ze", ぞ: "zo",
+  だ: "da", ぢ: "ji", づ: "zu", で: "de", ど: "do",
+  ば: "ba", び: "bi", ぶ: "bu", べ: "be", ぼ: "bo",
+  ぱ: "pa", ぴ: "pi", ぷ: "pu", ぺ: "pe", ぽ: "po",
+  ぁ: "a", ぃ: "i", ぅ: "u", ぇ: "e", ぉ: "o",
+  っ: "cl", ー: "-",
+};
+
+const PINYIN_INITIALS = [
+  "zh", "ch", "sh",
+  "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h",
+  "j", "q", "x", "r", "z", "c", "s", "y", "w",
+];
+
+function katakanaToHiragana(str: string): string {
+  let out = "";
+  for (const ch of str) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x30a1 && code <= 0x30f6) {
+      out += String.fromCharCode(code - 0x60);
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function isCjkHanzi(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return code >= 0x4e00 && code <= 0x9fff;
+}
+
+function isJapaneseKana(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 0x3041 && code <= 0x3096) || (code >= 0x30a1 && code <= 0x30f6) || ch === "ー";
+}
+
+/**
+ * Splits mixed Chinese / Japanese / Latin lyrics into note-aligned singing syllables.
+ * - Chinese Hanzi: 1 character = 1 syllable
+ * - Japanese Kana: combines Yōon digraphs (e.g. しゃ / きょ / シャ) into 1 syllable
+ * - Latin/Pinyin/English: split by whitespace or hyphen (preserving standalone `-` as slur/sustain)
+ */
+export function tokenizeLyricsText(lyricsText: string): string[] {
+  const tokens: string[] = [];
+  const clean = lyricsText
+    .replace(/[，。！？、；：“”‘’（）()【】\[\],.!?;:"']/g, " ")
+    .trim();
+
+  let i = 0;
+  while (i < clean.length) {
+    const ch = clean[i]!;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "-" || ch === "ー") {
+      tokens.push("-");
+      i += 1;
+      continue;
+    }
+    if (isCjkHanzi(ch)) {
+      tokens.push(ch);
+      i += 1;
+      continue;
+    }
+    if (isJapaneseKana(ch)) {
+      const hira = katakanaToHiragana(ch);
+      const next = i + 1 < clean.length ? katakanaToHiragana(clean[i + 1]!) : "";
+      if (next && JA_YOON_DIGRAPHS[hira + next]) {
+        tokens.push(clean.slice(i, i + 2));
+        i += 2;
+      } else {
+        tokens.push(ch);
+        i += 1;
+      }
+      continue;
+    }
+    // Latin / Pinyin / English word or syllable
+    let j = i;
+    while (j < clean.length && /[A-Za-z0-9']/.test(clean[j]!)) {
+      j += 1;
+    }
+    if (j > i) {
+      tokens.push(clean.slice(i, j));
+      i = j;
+    } else {
+      i += 1;
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Converts a single lyric token into a singing phoneme representation for OpenUTAU / DiffSinger.
+ */
+export function g2pSyllable(
+  syllable: string,
+  lang: VocalLanguage = "auto",
+): { romajiOrPinyin: string; diffSingerPhones: string[] } {
+  const trimmed = syllable.trim();
+  if (!trimmed || trimmed === "-" || trimmed === "ー") {
+    return { romajiOrPinyin: "-", diffSingerPhones: ["-"] };
+  }
+
+  // Japanese Kana check
+  const hira = katakanaToHiragana(trimmed);
+  if (JA_YOON_DIGRAPHS[hira]) {
+    const romaji = JA_YOON_DIGRAPHS[hira]!;
+    return { romajiOrPinyin: romaji, diffSingerPhones: splitRomajiOrPinyinPhones(romaji) };
+  }
+  if (JA_HIRAGANA_MAP[hira]) {
+    const romaji = JA_HIRAGANA_MAP[hira]!;
+    return { romajiOrPinyin: romaji, diffSingerPhones: splitRomajiOrPinyinPhones(romaji) };
+  }
+
+  // Chinese Hanzi lookup
+  if ((lang === "auto" || lang === "zh") && isCjkHanzi(trimmed)) {
+    const py = ZH_LYRIC_PINYIN[trimmed];
+    if (py) {
+      return { romajiOrPinyin: py, diffSingerPhones: splitRomajiOrPinyinPhones(py) };
+    }
+    // Fallback for unlisted Hanzi: keep character as literal syllable token
+    return { romajiOrPinyin: trimmed, diffSingerPhones: [trimmed] };
+  }
+
+  // Explicit Latin / Pinyin / Romaji syllable
+  const lower = trimmed.toLowerCase();
+  return { romajiOrPinyin: lower, diffSingerPhones: splitRomajiOrPinyinPhones(lower) };
+}
+
+function splitRomajiOrPinyinPhones(syllable: string): string[] {
+  if (syllable === "-" || syllable === "SP" || syllable === "AP" || syllable === "cl") {
+    return [syllable];
+  }
+  const lower = syllable.toLowerCase();
+  if (/^[aeiouüv]+$/.test(lower)) {
+    return [lower];
+  }
+  for (const init of PINYIN_INITIALS) {
+    if (lower.startsWith(init) && lower.length > init.length) {
+      return [init, lower.slice(init.length)];
+    }
+  }
+  return [lower];
+}
+
+function resolveVocalLayer(project: OmpProject, layerId?: string) {
+  if (layerId) {
+    const found = project.layers.find((l) => l.id === layerId);
+    if (found) return found;
+  }
+  return project.layers.find((l) => l.role === "melody") ?? project.layers[0]!;
+}
+
+/**
+ * Binds lyric syllables to melody notes by stable Note UUID (`note.id`), automatically populating
+ * both `note.lyric` and G2P `note.phoneme` without altering note IDs or timing.
+ */
+export function bindLyricsToMelodyNotes(
+  project: OmpProject,
+  lyricsText: string,
+  options?: {
+    sectionId?: string;
+    layerId?: string;
+    lang?: VocalLanguage;
+  },
+): BindLyricsResult {
+  const layer = resolveVocalLayer(project, options?.layerId);
+  const lang = options?.lang ?? "auto";
+  const tokens = tokenizeLyricsText(lyricsText);
+
+  let rangeStart = 0;
+  let rangeEnd = Number.MAX_SAFE_INTEGER;
+  if (options?.sectionId) {
+    const bounds = getSectionTickBounds(project, options.sectionId);
+    rangeStart = bounds.startTick;
+    rangeEnd = bounds.endTick;
+  }
+
+  const candidateNotes = [...layer.notes]
+    .filter((n) => n.startTick >= rangeStart && n.startTick < rangeEnd)
+    .sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+
+  const bindingById = new Map<string, { lyric: string; phoneme: string }>();
+  const bindings: LyricNoteBinding[] = [];
+
+  candidateNotes.forEach((note, idx) => {
+    const tok = tokens[idx];
+    if (!tok) return;
+    const g2p = g2pSyllable(tok, lang);
+    const phonemeStr = g2p.diffSingerPhones.join(" ");
+    bindingById.set(note.id, { lyric: tok, phoneme: phonemeStr });
+    bindings.push({
+      noteId: note.id,
+      layerId: layer.id,
+      startTick: note.startTick,
+      midi: note.midi,
+      lyric: tok,
+      phoneme: phonemeStr,
+    });
+  });
+
+  const updated: OmpProject = {
+    ...project,
+    layers: project.layers.map((l) => {
+      if (l.id !== layer.id) return l;
+      return {
+        ...l,
+        notes: l.notes.map((n): NoteEvent => {
+          const hit = bindingById.get(n.id);
+          if (!hit) return n;
+          return {
+            ...n,
+            lyric: hit.lyric,
+            phoneme: hit.phoneme,
+          };
+        }),
+      };
+    }),
+  };
+
+  return {
+    project: OmpProjectSchema.parse(updated),
+    bindings,
+    boundCount: bindings.length,
+    totalCandidateNotes: candidateNotes.length,
+  };
+}
+
+function escapeYamlScalar(value: string): string {
+  if (/^[A-Za-z0-9_.-]+$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+/**
+ * Exports the vocal/melody track of an `OmpProject` into a valid OpenUTAU `.ustx` (YAML v0.2) project file.
+ * Scales PPQ 960 ticks cleanly to OpenUTAU's canonical 480 PPQ resolution.
+ */
+export function exportProjectToOpenUtauUstx(
+  project: OmpProject,
+  options?: {
+    layerId?: string;
+    voicebankHint?: string;
+    usePhonemeAsLyric?: boolean;
+  },
+): OpenUtauExportBundle {
+  const layer = resolveVocalLayer(project, options?.layerId);
+  const firstSec = project.sections[0];
+  const beatPerBar = firstSec?.timeSignature[0] ?? 4;
+  const beatUnit = firstSec?.timeSignature[1] ?? 4;
+  const scale = 480 / project.ppq; // OpenUTAU canonical resolution = 480 PPQ
+
+  const sortedNotes = [...layer.notes].sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+  const lines: string[] = [
+    `name: ${escapeYamlScalar(project.title)}`,
+    `comment: "Exported from Open Music Workbench (OMP v${project.ompVersion})"`,
+    `output_dir: Vocal`,
+    `cache_dir: UCache`,
+    `ustx_version: "0.2"`,
+    `resolution: 480`,
+    `bpm: ${Number(project.bpm.toFixed(2))}`,
+    `beat_per_bar: ${beatPerBar}`,
+    `beat_unit: ${beatUnit}`,
+    `expressions:`,
+    `  vel:`,
+    `    name: velocity`,
+    `    abbr: vel`,
+    `    type: Numerical`,
+    `    min: 0`,
+    `    max: 200`,
+    `    default_value: 100`,
+    `    is_flag: false`,
+    `tracks:`,
+    `  - singer: ${escapeYamlScalar(options?.voicebankHint ?? "")}`,
+    `    phonemizer: OpenUtau.Core.DefaultPhonemizer`,
+    `    renderer_settings: {}`,
+    `    track_name: ${escapeYamlScalar(layer.name)}`,
+    `    track_color: Teal`,
+    `    mute: ${layer.muted ? "true" : "false"}`,
+    `    solo: ${layer.solo ? "true" : "false"}`,
+    `    volume: 0`,
+    `    pan: ${Math.round((layer.pan ?? 0) * 100)}`,
+    `voice_parts:`,
+    `  - name: ${escapeYamlScalar(layer.name)}`,
+    `    comment: "UUID-bound lyrics from project.omp.json"`,
+    `    track_no: 0`,
+    `    position: 0`,
+    `    notes:`,
+  ];
+
+  if (sortedNotes.length === 0) {
+    lines[lines.length - 1] = "    notes: []";
+  } else {
+    for (const n of sortedNotes) {
+      const pos480 = Math.max(0, Math.round(n.startTick * scale));
+      const dur480 = Math.max(60, Math.round(n.durationTicks * scale));
+      const rawLyric = n.lyric?.trim() || "a";
+      const lyricForUstx = options?.usePhonemeAsLyric
+        ? g2pSyllable(rawLyric).romajiOrPinyin
+        : rawLyric;
+      lines.push(`      - position: ${pos480}`);
+      lines.push(`        duration: ${dur480}`);
+      lines.push(`        tone: ${n.midi}`);
+      lines.push(`        lyric: ${escapeYamlScalar(lyricForUstx)}`);
+      lines.push(`        pitch:`);
+      lines.push(`          data:`);
+      lines.push(`            - {x: -40, y: 0, shape: io}`);
+      lines.push(`            - {x: 40, y: 0, shape: io}`);
+      lines.push(`          snap_first: true`);
+      lines.push(`        vibrato: {length: 0, period: 175, depth: 25, in: 10, out: 10, shift: 0, drift: 0}`);
+    }
+  }
+
+  return {
+    ustxText: lines.join("\n") + "\n",
+    noteCount: sortedNotes.length,
+    layerId: layer.id,
+  };
+}
+
+/**
+ * Exports the vocal/melody track of an `OmpProject` into a standard DiffSinger `.ds` JSON sequence,
+ * converting ticks to seconds, inserting explicit `rest` / `SP` silence gaps, and emitting G2P `ph_seq`.
+ */
+export function exportProjectToDiffSingerDs(
+  project: OmpProject,
+  options?: {
+    layerId?: string;
+    lang?: VocalLanguage;
+  },
+): DiffSingerExportBundle {
+  const layer = resolveVocalLayer(project, options?.layerId);
+  const lang = options?.lang ?? "auto";
+  const tickToSec = (t: number) => (t / project.ppq) * (60 / Math.max(20, project.bpm));
+
+  const sortedNotes = [...layer.notes].sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+  const textTokens: string[] = [];
+  const phTokens: string[] = [];
+  const noteSeq: string[] = [];
+  const noteDur: string[] = [];
+  const noteSlur: string[] = [];
+
+  let cursorTick = 0;
+  for (const n of sortedNotes) {
+    if (n.startTick > cursorTick + 30) {
+      const gapSec = tickToSec(n.startTick - cursorTick);
+      textTokens.push("SP");
+      phTokens.push("SP");
+      noteSeq.push("rest");
+      noteDur.push(gapSec.toFixed(4));
+      noteSlur.push("0");
+    }
+
+    const durSec = Math.max(0.05, tickToSec(n.durationTicks));
+    const pitchName = Note.fromMidi(n.midi) || "C4";
+    const lyric = n.lyric?.trim() || "a";
+    const isSlur =
+      (lyric === "-" || lyric === "ー") &&
+      noteSeq.length > 0 &&
+      noteSeq[noteSeq.length - 1] !== "rest";
+    const effectiveLyric = lyric === "-" || lyric === "ー" ? "a" : lyric;
+    const phones = n.phoneme?.trim() && n.phoneme.trim() !== "-"
+      ? n.phoneme.trim().split(/\s+/)
+      : g2pSyllable(effectiveLyric, lang).diffSingerPhones;
+
+    if (!isSlur) {
+      textTokens.push(effectiveLyric);
+      phTokens.push(...phones);
+    }
+    noteSeq.push(pitchName);
+    noteDur.push(durSec.toFixed(4));
+    noteSlur.push(isSlur ? "1" : "0");
+
+    cursorTick = Math.max(cursorTick, n.startTick + n.durationTicks);
+  }
+
+  // Trailing breath/rest for natural DiffSinger release
+  textTokens.push("SP");
+  phTokens.push("SP");
+  noteSeq.push("rest");
+  noteDur.push("0.5000");
+  noteSlur.push("0");
+
+  const segment: DiffSingerSegment = {
+    offset: 0,
+    text: textTokens.join(" "),
+    ph_seq: phTokens.join(" "),
+    note_seq: noteSeq.join(" "),
+    note_dur: noteDur.join(" "),
+    note_slur: noteSlur.join(" "),
+    f0_timestep: "0.005",
+  };
+
+  const segments = [segment];
+  return {
+    dsJson: JSON.stringify(segments, null, 2) + "\n",
+    segments,
+    noteCount: sortedNotes.length,
+    layerId: layer.id,
+  };
+}

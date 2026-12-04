@@ -11,6 +11,7 @@ import {
   analyzeProjectTheory,
   applyMotionCardToSection,
   applyRecipeToSection,
+  bindLyricsToMelodyNotes,
   buildMotionCardAuditionProject,
   computeSectionContentHash,
   createDefaultOmpProject,
@@ -20,7 +21,9 @@ import {
   duplicateMidiTrackLayer,
   encodeProjectToShareToken,
   evaluateBomAndBadges,
+  exportProjectToDiffSingerDs,
   exportProjectToMidi,
+  exportProjectToOpenUtauUstx,
   exportToDawProject,
   generateMotifInSection,
   getAllSectionTickBounds,
@@ -291,6 +294,7 @@ export function App() {
   const [newSampleUrl, setNewSampleUrl] = useState("https://freesound.org/");
   const [newSampleCategory, setNewSampleCategory] = useState<LicenseCategory>("Permissive-Attr");
   const [newSampleSpdx, setNewSampleSpdx] = useState("CC-BY-4.0");
+  const [lyricsDraft, setLyricsDraft] = useState<string>("月光落入森林");
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -1175,6 +1179,65 @@ export function App() {
     showToast(`📥 已下载 ${safeId}.dawproject`);
   }
 
+  function handleBindLyricsToSection() {
+    if (handoff.compositionFrozen) return;
+    const trimmed = lyricsDraft.trim();
+    if (!trimmed) {
+      showToast("⚠️ 请先输入要绑定的中/日/拼音歌词");
+      return;
+    }
+    const targetLayer =
+      project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
+      project.layers.find((l) => l.role === "melody");
+    let result = bindLyricsToMelodyNotes(project, trimmed, {
+      sectionId: activeBounds.section.id,
+      layerId: targetLayer?.id,
+    });
+    if (result.boundCount === 0) {
+      result = bindLyricsToMelodyNotes(project, trimmed, {
+        layerId: targetLayer?.id,
+      });
+    }
+    if (result.boundCount === 0) {
+      showToast("⚠️ 当前主旋律轨暂无音符可绑定歌词");
+      return;
+    }
+    setUndoStack((prev) => [...prev.slice(-14), project]);
+    markSectionHandEdited(result.project, activeBounds.section.id);
+    void saveProjectToDisk(result.project);
+    const preview = result.bindings
+      .slice(0, 4)
+      .map((b) => `${b.lyric}[${b.phoneme}]`)
+      .join(" ");
+    showToast(`🎤 已绑定 ${result.boundCount} 个音符歌词（UUID 保持不变）：${preview}`);
+  }
+
+  function handleBrowserUstxDownload() {
+    const targetLayer =
+      project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
+      project.layers.find((l) => l.role === "melody");
+    const { ustxText, noteCount } = exportProjectToOpenUtauUstx(project, {
+      layerId: targetLayer?.id,
+    });
+    const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
+    triggerBrowserDownload(`${safeId}.ustx`, ustxText, "text/yaml;charset=utf-8");
+    setOpenMenu(null);
+    showToast(`🎤 已导出 OpenUTAU 工程 ${safeId}.ustx（${noteCount} 个音符）`);
+  }
+
+  function handleBrowserDsDownload() {
+    const targetLayer =
+      project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
+      project.layers.find((l) => l.role === "melody");
+    const { dsJson, noteCount } = exportProjectToDiffSingerDs(project, {
+      layerId: targetLayer?.id,
+    });
+    const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
+    triggerBrowserDownload(`${safeId}.ds`, dsJson, "application/json;charset=utf-8");
+    setOpenMenu(null);
+    showToast(`🎤 已导出 DiffSinger 序列 ${safeId}.ds（${noteCount} 个音符 + G2P 音素）`);
+  }
+
   function handleExportOmpJson() {
     const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
     triggerBrowserDownload(
@@ -1514,6 +1577,32 @@ export function App() {
                   <button className="btn" onClick={handleBrowserDawProjectDownload}>
                     📥 导出通用工程 (.dawproject)
                   </button>
+                </div>
+                <div className="pop-section">
+                  <span className="pop-title">虚拟歌手与歌词导出 (OpenUTAU / DiffSinger)</span>
+                  <input
+                    className="input"
+                    type="text"
+                    value={lyricsDraft}
+                    disabled={handoff.compositionFrozen}
+                    placeholder="输入中/日/拼音歌词（- 表示连音）"
+                    onChange={(e) => setLyricsDraft(e.target.value)}
+                  />
+                  <button
+                    className="btn"
+                    disabled={handoff.compositionFrozen}
+                    onClick={handleBindLyricsToSection}
+                  >
+                    🎤 绑定歌词到当前段旋律（UUID 对齐 + G2P）
+                  </button>
+                  <div className="row">
+                    <button className="btn" style={{ flex: 1 }} onClick={handleBrowserUstxDownload}>
+                      📥 OpenUTAU (.ustx)
+                    </button>
+                    <button className="btn" style={{ flex: 1 }} onClick={handleBrowserDsDownload}>
+                      📥 DiffSinger (.ds)
+                    </button>
+                  </div>
                 </div>
                 <div className="pop-section">
                   <span className="pop-title">本工作台工程备份</span>
