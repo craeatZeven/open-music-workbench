@@ -141,6 +141,42 @@ export const LicenseCategorySchema = z.enum([
 ]);
 export type LicenseCategory = z.infer<typeof LicenseCategorySchema>;
 
+export const VoicebankEngineSchema = z.enum([
+  "OpenUTAU",
+  "DiffSinger",
+  "UTAU",
+  "SynthesizerV",
+  "Other",
+]);
+export type VoicebankEngine = z.infer<typeof VoicebankEngineSchema>;
+
+export const VoicebankTermsSchema = z.object({
+  voicebankName: z.string().min(1).optional(),
+  voicebankVersion: z.string().optional(),
+  engine: VoicebankEngineSchema.optional(),
+  termsUrl: z.string().optional(),
+  capturedAt: z.string().optional(),
+  /** 是否允许商用（未明示时默认拒绝） */
+  allowsCommercial: z.boolean().optional(),
+  /** 是否要求署名（未明示时默认要求署名） */
+  requiresAttribution: z.boolean().optional(),
+  /** 指定的署名文案/格式 */
+  attributionText: z.string().optional(),
+  /** 题材限制清单（如禁止政治/宗教/R-18/仇恨言论等） */
+  contentRestrictions: z.array(z.string()).optional(),
+  /** 是否明示允许公开独立人声干声（未明示时默认拒绝按 CC0/CC-BY 放出） */
+  allowsDryStem: z.boolean().optional(),
+  /** 是否禁用于 AI 训练或声纹克隆（未明示时默认 true = 禁止） */
+  prohibitsAiTraining: z.boolean().optional(),
+  /** 兼容旧版布尔字段（与 prohibitsAiTraining 互补） */
+  allowsAiTraining: z.boolean().optional(),
+  /** 可读条款原文或核心条款摘要快照 */
+  snapshotText: z.string(),
+  /** 自动渲染的结构化可读 Markdown 条款快照 */
+  snapshotMarkdown: z.string().optional(),
+});
+export type VoicebankTerms = z.infer<typeof VoicebankTermsSchema>;
+
 export const AssetEntrySchema = z.object({
   id: z.string().min(1),
   relativePath: z.string().min(1),
@@ -154,14 +190,7 @@ export const AssetEntrySchema = z.object({
   modified: z.boolean(),
   modificationNote: z.string().optional(),
   containsIdentifiableVocal: z.boolean().optional(),
-  voicebankTerms: z
-    .object({
-      allowsCommercial: z.boolean(),
-      allowsDryStem: z.boolean(),
-      allowsAiTraining: z.boolean(),
-      snapshotText: z.string(),
-    })
-    .optional(),
+  voicebankTerms: VoicebankTermsSchema.optional(),
   licenseSnapshotAt: z.string(),
   licenseSnapshotText: z.string().optional(),
 });

@@ -71,6 +71,7 @@ export interface ShowcaseBuildArtifacts {
   openPackageZipBytes: Uint8Array;
   reproducibleSourceZipBytes: Uint8Array | null;
   reuseLicenseFiles: Record<string, string>;
+  voicebankSnapshotFiles: Record<string, string>;
 }
 
 export const PLUGIN_BINARY_EXTENSIONS = [
@@ -235,9 +236,15 @@ export function compileAlbumShowcaseIndex(params: {
         btn.classList.add('active');
         const mode = btn.getAttribute('data-filter');
         trackCards.forEach(card => {
-          const badge = card.getAttribute('data-badge');
+          const badge = card.getAttribute('data-badge') || '';
           const theory = card.getAttribute('data-theory');
-          const show = mode === 'all' || (mode === 'theory' ? theory === '1' : badge === mode);
+          const show =
+            mode === 'all' ||
+            (mode === 'theory'
+              ? theory === '1'
+              : mode === '100% Reproducible'
+                ? badge.includes('Reproducible')
+                : badge === mode);
           card.style.display = show ? 'block' : 'none';
         });
       });
@@ -291,9 +298,21 @@ export async function compileSingleTrackShowcase(
   }
   const reuseLicenseFiles = buildReuseLicenseTexts(spdxSet, input.customLicenseTexts);
 
+  // Build readable Markdown terms snapshot files for all Voicebank-Custom assets
+  const voicebankDisclosures = input.bomReport.voicebankDisclosures ?? [];
+  const voicebankSnapshotFiles: Record<string, string> = {};
+  const blockedVoicebankAssetIds = new Set<string>();
+  for (const vb of voicebankDisclosures) {
+    const safeAssetId = vb.assetId.replace(/[^A-Za-z0-9._-]+/g, "_");
+    voicebankSnapshotFiles[`voicebank-${safeAssetId}-terms.md`] = vb.readableSnapshotMarkdown;
+    if (vb.dryStemPolicyStatus !== "allowed-explicit") {
+      blockedVoicebankAssetIds.add(vb.assetId);
+    }
+  }
+
   const rootLicenseNotice =
     input.licenseText ||
-    `Composition License: ${input.lock.chosenProjectLicenses.composition}\nMaster Audio License: ${input.lock.chosenProjectLicenses.master}\nOpenness Badge: ${input.bomReport.opennessBadge}\nSee LICENSES/ for SPDX license texts and CREDITS.md for per-deliverable TASL attributions.\n`;
+    `Composition License: ${input.lock.chosenProjectLicenses.composition}\nMaster Audio License: ${input.lock.chosenProjectLicenses.master}\nOpenness Badge: ${input.bomReport.opennessBadge}\nSee LICENSES/ for SPDX license texts, Voicebank-Custom terms snapshots, and CREDITS.md for per-deliverable TASL attributions.\n`;
 
   const injectCommonComplianceDocs = (targetZip: JSZip, subsetSpdx?: string[]) => {
     targetZip.file("CREDITS.md", input.creditsMarkdown);
@@ -303,6 +322,9 @@ export async function compileSingleTrackShowcase(
       : reuseLicenseFiles;
     for (const [safeSpdx, text] of Object.entries(chosenMap)) {
       targetZip.file(`LICENSES/${safeSpdx}.txt`, text);
+    }
+    for (const [snapFile, snapMd] of Object.entries(voicebankSnapshotFiles)) {
+      targetZip.file(`LICENSES/${snapFile}`, snapMd);
     }
   };
 
@@ -326,8 +348,13 @@ export async function compileSingleTrackShowcase(
   zip.file("handoff/arrangement.mid", midiBytes);
   zip.file("handoff/note-uuid-map.json", JSON.stringify(noteUuidMap, null, 2));
 
+  // Enforce dry-stem default protection when packaging open-pack.zip
+  const stemDeclByFile = new Map(input.lock.stems.map((s) => [s.fileName, s]));
   if (input.openStemFiles && input.bomReport.canPublishOpenStems) {
     for (const stem of input.openStemFiles) {
+      const decl = stemDeclByFile.get(stem.fileName);
+      if (decl && !decl.publishAsOpenStem) continue;
+      if (decl && decl.sourceAssetIds.some((aid) => blockedVoicebankAssetIds.has(aid))) continue;
       zip.file(`stems/${stem.fileName}`, stem.data);
     }
   }
@@ -376,6 +403,23 @@ export async function compileSingleTrackShowcase(
         sourceUrl: p.sourceUrl ?? null,
         bundledBinaryIncluded: false,
       })),
+      externalVoicebanks: voicebankDisclosures.map((vb) => {
+        const safeAssetId = vb.assetId.replace(/[^A-Za-z0-9._-]+/g, "_");
+        return {
+          assetId: vb.assetId,
+          title: vb.title,
+          author: vb.author,
+          engine: vb.engine ?? null,
+          sourceUrl: vb.sourceUrl,
+          allowsCommercial: vb.allowsCommercial,
+          requiresAttribution: vb.requiresAttribution,
+          contentRestrictions: vb.contentRestrictions,
+          allowsDryStem: vb.allowsDryStem,
+          prohibitsAiTraining: vb.prohibitsAiTraining,
+          dryStemPolicyStatus: vb.dryStemPolicyStatus,
+          termsSnapshotFile: `LICENSES/voicebank-${safeAssetId}-terms.md`,
+        };
+      }),
       verificationStandard: {
         method: "phase-inversion-null-test",
         nullTestThresholdDb: -60,
@@ -461,9 +505,50 @@ export async function compileSingleTrackShowcase(
   const badgeColor =
     input.bomReport.opennessBadge === "100% Reproducible"
       ? "#10b981"
-      : input.bomReport.opennessBadge === "Open Stems"
-        ? "#38bdf8"
-        : "#f59e0b";
+      : input.bomReport.opennessBadge === "Reproducible (External Voicebank Required)"
+        ? "#a855f7"
+        : input.bomReport.opennessBadge === "Open Stems"
+          ? "#38bdf8"
+          : "#f59e0b";
+
+  const voicebankDisclosureHtml =
+    voicebankDisclosures.length > 0
+      ? `<div style="margin-top:18px;padding:16px;border-radius:12px;background:var(--card-alt);border:1px solid var(--border)">
+          <h3 style="font-size:15px;margin-bottom:8px">🎤 虚拟歌手声库条款快照与干声保护 (Voicebank-Custom)</h3>
+          ${
+            input.bomReport.opennessBadge === "Reproducible (External Voicebank Required)"
+              ? `<p style="font-size:12.5px;color:#c084fc;margin-bottom:10px">ℹ️ 本作品评定为 <strong>Reproducible (External Voicebank Required)</strong>：伴奏工程与开源插件完全可复现，人声重渲染需由复现者自行按原条款安装外部虚拟歌手声库。</p>`
+              : ""
+          }
+          <table>
+            <thead>
+              <tr><th>声库</th><th>商用</th><th>署名</th><th>题材限制</th><th>独立干声公开</th><th>禁 AI 训练</th></tr>
+            </thead>
+            <tbody>
+              ${voicebankDisclosures
+                .map(
+                  (vb) => `<tr>
+                    <td><strong>${escapeHtml(vb.title)}</strong>${vb.engine ? ` <span style="color:var(--muted)">(${escapeHtml(vb.engine)})</span>` : ""}</td>
+                    <td>${vb.allowsCommercial ? "✅ 允许" : "⛔ 禁止/未明示"}</td>
+                    <td>${vb.requiresAttribution ? escapeHtml(vb.attributionText || "必须署名") : "免署名"}</td>
+                    <td>${escapeHtml(vb.contentRestrictions.length > 0 ? vb.contentRestrictions.join("；") : "无额外限制")}</td>
+                    <td style="color:${vb.dryStemPolicyStatus === "allowed-explicit" ? "#10b981" : "#f59e0b"};font-weight:600">${vb.dryStemPolicyStatus === "allowed-explicit" ? "✅ 条款明示放行" : "🛡️ 默认保护拦截（不随 CC 干声放出）"}</td>
+                    <td>${vb.prohibitsAiTraining ? "🛡️ 禁止用于 AI 训练" : "允许"}</td>
+                  </tr>`,
+                )
+                .join("")}
+            </tbody>
+          </table>
+          ${voicebankDisclosures
+            .map(
+              (vb) => `<details style="margin-top:10px">
+                <summary style="cursor:pointer;font-size:12.5px;color:var(--sky)">📄 查看《${escapeHtml(vb.title)}》可读条款快照（抓取于 ${escapeHtml(vb.snapshotAt)}）</summary>
+                <pre style="margin-top:8px;padding:12px;border-radius:8px;background:#090d16;color:var(--text);font-size:12px;white-space:pre-wrap;overflow-x:auto">${escapeHtml(vb.readableSnapshotMarkdown)}</pre>
+              </details>`,
+            )
+            .join("")}
+        </div>`
+      : "";
 
   const indexHtml = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -653,6 +738,7 @@ export async function compileSingleTrackShowcase(
             .join("")}
         </tbody>
       </table>
+      ${voicebankDisclosureHtml}
       <p class="disclaimer">${escapeHtml(input.bomReport.disclaimer)}</p>
     </section>
   </div>
@@ -1068,5 +1154,6 @@ export async function compileSingleTrackShowcase(
     openPackageZipBytes,
     reproducibleSourceZipBytes,
     reuseLicenseFiles,
+    voicebankSnapshotFiles,
   };
 }

@@ -15,6 +15,7 @@ import {
   buildMotionCardAuditionProject,
   computeSectionContentHash,
   createDefaultOmpProject,
+  createVoicebankTermsSnapshot,
   decodeProjectFromShareToken,
   developSectionArrangement,
   diagnoseProjectForAgent,
@@ -294,6 +295,12 @@ export function App() {
   const [newSampleUrl, setNewSampleUrl] = useState("https://freesound.org/");
   const [newSampleCategory, setNewSampleCategory] = useState<LicenseCategory>("Permissive-Attr");
   const [newSampleSpdx, setNewSampleSpdx] = useState("CC-BY-4.0");
+  const [vbAllowsCommercial, setVbAllowsCommercial] = useState(false);
+  const [vbRequiresAttribution, setVbRequiresAttribution] = useState(true);
+  const [vbContentRestrictions, setVbContentRestrictions] = useState("禁止 R-18/暴力血腥/政治敏感题材");
+  const [vbAllowsDryStem, setVbAllowsDryStem] = useState(false);
+  const [vbProhibitsAiTraining, setVbProhibitsAiTraining] = useState(true);
+  const [vbSnapshotText, setVbSnapshotText] = useState("");
   const [lyricsDraft, setLyricsDraft] = useState<string>("月光落入森林");
 
   function showToast(msg: string) {
@@ -1391,29 +1398,68 @@ export function App() {
   function addDeclarativeAsset() {
     if (!lock || !newSampleTitle.trim()) return;
     const id = `asset-${Date.now().toString(36)}`;
+    const isVoicebank = newSampleCategory === "Voicebank-Custom";
+    const vbBundle = isVoicebank
+      ? createVoicebankTermsSnapshot({
+          voicebankName: newSampleTitle.trim(),
+          engine: "OpenUTAU",
+          termsUrl: newSampleUrl.trim() || undefined,
+          allowsCommercial: vbAllowsCommercial,
+          requiresAttribution: vbRequiresAttribution,
+          contentRestrictions: vbContentRestrictions
+            .split(/[，,;；\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          allowsDryStem: vbAllowsDryStem,
+          prohibitsAiTraining: vbProhibitsAiTraining,
+          snapshotText:
+            vbSnapshotText.trim() ||
+            `商用:${vbAllowsCommercial ? "允许" : "禁止/未明示"}；署名:${vbRequiresAttribution ? "必须" : "免署名"}；干声公开:${vbAllowsDryStem ? "明示允许" : "未明示(默认保护)"}；AI训练:${vbProhibitsAiTraining ? "禁止" : "允许"}`,
+        })
+      : undefined;
+
+    const nextStems = isVoicebank
+      ? [
+          ...lock.stems,
+          {
+            id: `stem-vocal-${id}`,
+            fileName: `vocal-${id}.wav`,
+            layerRole: "vocal" as const,
+            sourceAssetIds: [id],
+            sourcePluginIds: [],
+            publishAsOpenStem: vbAllowsDryStem,
+            chosenLicense: vbAllowsDryStem ? "CC-BY-4.0" : undefined,
+          },
+        ]
+      : lock.stems.map((s, idx) =>
+          idx === 0 ? { ...s, sourceAssetIds: [...s.sourceAssetIds, id] } : s,
+        );
+
     const nextLock: AssetsLock = {
       ...lock,
       assets: [
         ...lock.assets,
         {
           id,
-          relativePath: `assets/samples/${id}.wav`,
+          relativePath: isVoicebank ? `assets/voicebanks/${id}.wav` : `assets/samples/${id}.wav`,
           title: newSampleTitle.trim(),
           author: newSampleAuthor.trim() || "Community Creator",
           sourceUrl: newSampleUrl.trim() || "https://freesound.org/",
-          spdx: newSampleSpdx,
+          spdx: isVoicebank ? "LicenseRef-Voicebank-Custom" : newSampleSpdx,
           category: newSampleCategory,
           fileSha256: "declared-external-snapshot-sha256",
-          modified: true,
-          modificationNote: "节拍裁剪与电平匹配",
+          modified: !isVoicebank,
+          modificationNote: isVoicebank ? undefined : "节拍裁剪与电平匹配",
+          containsIdentifiableVocal: isVoicebank,
+          voicebankTerms: vbBundle?.terms,
           licenseSnapshotAt: new Date().toISOString(),
+          licenseSnapshotText: vbBundle?.snapshotMarkdown,
         },
       ],
-      stems: lock.stems.map((s, idx) =>
-        idx === 0 ? { ...s, sourceAssetIds: [...s.sourceAssetIds, id] } : s,
-      ),
+      stems: nextStems,
     };
     setNewSampleTitle("");
+    setVbSnapshotText("");
     void saveLockToDisk(nextLock);
   }
 
@@ -3163,18 +3209,59 @@ export function App() {
             </tbody>
           </table>
 
+          {(bomReport.voicebankDisclosures?.length ?? 0) > 0 && (
+            <div className="alert" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <strong>🎤 虚拟歌手声库结构化条款快照与干声保护 ({bomReport.voicebankDisclosures.length})</strong>
+              {bomReport.voicebankDisclosures.map((vb) => (
+                <div
+                  key={vb.assetId}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "rgba(15, 23, 42, 0.55)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <strong>{vb.title}</strong>
+                    <span
+                      className="pill"
+                      style={{
+                        color:
+                          vb.dryStemPolicyStatus === "allowed-explicit"
+                            ? "var(--emerald)"
+                            : "var(--gold)",
+                      }}
+                    >
+                      {vb.dryStemPolicyStatus === "allowed-explicit"
+                        ? "✅ 条款明示放行干声"
+                        : "🛡️ 干声默认保护（拒绝按 CC 放出）"}
+                    </span>
+                  </div>
+                  <div style={{ color: "var(--muted)", marginTop: 4 }}>
+                    商用：{vb.allowsCommercial ? "允许" : "禁止/未明示"} · 署名：
+                    {vb.requiresAttribution ? "必须" : "免署名"} · 题材限制：
+                    {vb.contentRestrictions.length > 0 ? vb.contentRestrictions.join("；") : "无"} · AI 训练：
+                    {vb.prohibitsAiTraining ? "禁止" : "允许"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
-            <h3 style={{ fontSize: 13.5, marginBottom: 8 }}>➕ 手动登记外部采样 / 音效声明</h3>
+            <h3 style={{ fontSize: 13.5, marginBottom: 8 }}>➕ 手动登记外部采样 / 虚拟歌手声库声明</h3>
             <div className="row">
               <input
                 className="input"
-                placeholder="素材标题"
+                placeholder={newSampleCategory === "Voicebank-Custom" ? "声库名称（如：小春六花 / DiffSinger 开源声库）" : "素材标题"}
                 value={newSampleTitle}
                 onChange={(e) => setNewSampleTitle(e.target.value)}
               />
               <input
                 className="input"
-                placeholder="原作者"
+                placeholder="原作者 / 版权方"
                 value={newSampleAuthor}
                 onChange={(e) => setNewSampleAuthor(e.target.value)}
               />
@@ -3188,17 +3275,81 @@ export function App() {
                   else if (cat === "Permissive-Attr") setNewSampleSpdx("CC-BY-4.0");
                   else if (cat === "Copyleft-SA") setNewSampleSpdx("CC-BY-SA-4.0");
                   else if (cat === "Commercial-Mix-Only") setNewSampleSpdx("LicenseRef-Splice-RoyaltyFree");
+                  else if (cat === "Voicebank-Custom") setNewSampleSpdx("LicenseRef-Voicebank-Custom");
                 }}
               >
                 <option value="Public-Open">Public-Open (CC0-1.0)</option>
                 <option value="Permissive-Attr">Permissive-Attr (CC-BY-4.0)</option>
                 <option value="Copyleft-SA">Copyleft-SA (CC-BY-SA-4.0)</option>
                 <option value="Commercial-Mix-Only">Commercial-Mix-Only (商用混音限单轨)</option>
+                <option value="Voicebank-Custom">Voicebank-Custom (虚拟歌手声库 · 干声默认保护)</option>
               </select>
               <button className="btn btn-primary" onClick={addDeclarativeAsset}>
                 登记至锁文件
               </button>
             </div>
+            {newSampleCategory === "Voicebank-Custom" && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "rgba(15, 23, 42, 0.45)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  fontSize: 12,
+                }}
+              >
+                <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={vbAllowsCommercial}
+                      onChange={(e) => setVbAllowsCommercial(e.target.checked)}
+                    />
+                    允许商用
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={vbRequiresAttribution}
+                      onChange={(e) => setVbRequiresAttribution(e.target.checked)}
+                    />
+                    必须署名
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={vbAllowsDryStem}
+                      onChange={(e) => setVbAllowsDryStem(e.target.checked)}
+                    />
+                    条款明示允许公开独立干声（未勾选则默认拒绝）
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={vbProhibitsAiTraining}
+                      onChange={(e) => setVbProhibitsAiTraining(e.target.checked)}
+                    />
+                    禁用于 AI 训练
+                  </label>
+                </div>
+                <input
+                  className="input"
+                  placeholder="题材限制（用逗号分隔，如：禁止 R-18, 禁止政治敏感题材）"
+                  value={vbContentRestrictions}
+                  onChange={(e) => setVbContentRestrictions(e.target.value)}
+                />
+                <input
+                  className="input"
+                  placeholder="声库条款原文或摘要快照（写入 assets.lock.json 与 LICENSES/）"
+                  value={vbSnapshotText}
+                  onChange={(e) => setVbSnapshotText(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
           <details>

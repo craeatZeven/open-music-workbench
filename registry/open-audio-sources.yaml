@@ -3,6 +3,7 @@ verifiedAt: "2026-11-30"
 policyNotes:
   - "Pure GPL sample banks without an explicit musical-output audio exception are excluded from default recommendations."
   - "MIT repository never bundles CC-BY or CC-BY-SA large sample libraries; they are downloaded on demand to user local cache with original LICENSE files."
+  - "Voicebank-Custom assets (OpenUTAU / DiffSinger voicebanks) require structured terms snapshots (commercial, attribution, content restrictions, dry-stem release, AI-training prohibition) and default-deny isolated dry vocal stems under CC0/CC-BY unless explicitly permitted."
 
 entries:
   - id: "kenney-audio"
@@ -236,3 +237,15 @@ entries:
     allowsReproducibleTier: false
     requiresShareAlike: false
     notes: "Free royalty-free commercial game use without attribution, but raw SFX cannot be redistributed inside Open Stems or Reproducible Source packs."
+
+  - id: "openutau-voicebank-ecosystem"
+    name: "OpenUTAU / DiffSinger External Voicebanks"
+    kind: "vocal-synth-voicebank"
+    spdx: "LicenseRef-Voicebank-Custom"
+    licenseCategory: "Voicebank-Custom"
+    url: "https://www.openutau.com/"
+    format: ["USTX", "DS", "WAV"]
+    allowsOpenStems: false
+    allowsReproducibleTier: true
+    requiresShareAlike: false
+    notes: "OpenUTAU engine is MIT, but each voicebank has independent terms. Record structured Voicebank-Custom terms snapshot; isolated dry vocal stems are default-denied for CC0/CC-BY unless explicitly allowed. Compliant Ardour projects earn 'Reproducible (External Voicebank Required)'."

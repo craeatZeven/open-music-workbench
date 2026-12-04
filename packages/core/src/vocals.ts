@@ -1,6 +1,14 @@
 import { Note } from "tonal";
 import { getSectionTickBounds } from "./motif.js";
-import { OmpProjectSchema, type NoteEvent, type OmpProject } from "./schema.js";
+import {
+  OmpProjectSchema,
+  VoicebankTermsSchema,
+  type AssetEntry,
+  type NoteEvent,
+  type OmpProject,
+  type VoicebankEngine,
+  type VoicebankTerms,
+} from "./schema.js";
 
 export type VocalLanguage = "auto" | "zh" | "ja" | "en";
 
@@ -502,5 +510,275 @@ export function exportProjectToDiffSingerDs(
     segments,
     noteCount: sortedNotes.length,
     layerId: layer.id,
+  };
+}
+
+// ==================== Phase 3: Voicebank-Custom Terms Snapshot & Dry-Stem Protection ====================
+
+export interface CreateVoicebankTermsSnapshotInput {
+  voicebankName: string;
+  voicebankVersion?: string;
+  engine?: VoicebankEngine;
+  termsUrl?: string;
+  capturedAt?: string;
+  /** 是否允许商用（未明示时默认 false） */
+  allowsCommercial?: boolean;
+  /** 是否要求署名（未明示时默认 true） */
+  requiresAttribution?: boolean;
+  /** 署名要求文案/格式 */
+  attributionText?: string;
+  /** 题材/内容限制条款列表 */
+  contentRestrictions?: string[];
+  /** 是否明示允许公开独立人声干声（未明示时默认 false = 拒绝） */
+  allowsDryStem?: boolean;
+  /** 是否禁用于 AI 训练 / 声纹克隆（未明示时默认 true = 禁止） */
+  prohibitsAiTraining?: boolean;
+  /** 兼容旧版字段 */
+  allowsAiTraining?: boolean;
+  /** 可读条款原文或核心条款摘要 */
+  snapshotText: string;
+}
+
+export interface VoicebankTermsSnapshotBundle {
+  terms: VoicebankTerms;
+  snapshotMarkdown: string;
+  snapshotFileName: string;
+}
+
+export interface VoicebankPolicyDecision {
+  hasTermsSnapshot: boolean;
+  allowsCommercial: boolean;
+  requiresAttribution: boolean;
+  attributionText?: string;
+  contentRestrictions: string[];
+  allowsDryStemExplicit: boolean;
+  prohibitsAiTraining: boolean;
+  dryStemAllowed: boolean;
+  dryStemPolicyStatus: "allowed-explicit" | "blocked-default-deny";
+  blockReason?: string;
+  readableSnapshotMarkdown: string;
+}
+
+function resolveProhibitsAiTraining(terms?: VoicebankTerms): boolean {
+  if (!terms) return true;
+  if (typeof terms.prohibitsAiTraining === "boolean") return terms.prohibitsAiTraining;
+  if (typeof terms.allowsAiTraining === "boolean") return !terms.allowsAiTraining;
+  return true;
+}
+
+/**
+ * Renders a human-readable structured Markdown terms snapshot for a Voicebank-Custom asset.
+ * Always surfaces all 5 mandatory compliance axes:
+ * 1. Commercial use (商用)
+ * 2. Attribution (署名)
+ * 3. Content/theme restrictions (题材限制)
+ * 4. Dry vocal stem public release permission (是否允许公开干声)
+ * 5. AI training prohibition (是否禁用于 AI 训练)
+ */
+export function formatVoicebankTermsSnapshotMarkdown(params: {
+  voicebankName: string;
+  author?: string;
+  voicebankVersion?: string;
+  engine?: string;
+  termsUrl?: string;
+  capturedAt?: string;
+  allowsCommercial: boolean;
+  requiresAttribution: boolean;
+  attributionText?: string;
+  contentRestrictions: string[];
+  allowsDryStem: boolean;
+  prohibitsAiTraining: boolean;
+  snapshotText: string;
+}): string {
+  const commercialLabel = params.allowsCommercial
+    ? "允许商用 (Commercial Permitted)"
+    : "禁止或未明示商用 (Commercial Prohibited / Unspecified)";
+  const attributionLabel = params.requiresAttribution
+    ? `必须署名 (Attribution Required)${params.attributionText ? ` — ${params.attributionText}` : ""}`
+    : "免署名 (No Attribution Required)";
+  const restrictionsLabel =
+    params.contentRestrictions.length > 0
+      ? params.contentRestrictions.join("；")
+      : "无额外题材限制（仍须遵守适用法律与公序良俗）";
+  const dryStemLabel = params.allowsDryStem
+    ? "条款明示允许公开独立人声干声 (Explicitly Permitted)"
+    : "未明示允许或禁止公开独立人声干声 — 按默认保护策略拒绝以 CC0/CC-BY 放出 (Default-Deny Protected)";
+  const aiTrainingLabel = params.prohibitsAiTraining
+    ? "禁止用于 AI 训练、声纹克隆或模型微调 (AI Training Prohibited)"
+    : "条款明示允许用于 AI 训练 (AI Training Permitted)";
+
+  const lines: string[] = [
+    `# 虚拟歌手声库条款快照：${params.voicebankName}`,
+    "",
+    `- **声库名称**：${params.voicebankName}${params.voicebankVersion ? ` (${params.voicebankVersion})` : ""}`,
+  ];
+  if (params.author) {
+    lines.push(`- **声库作者/版权方**：${params.author}`);
+  }
+  if (params.engine) {
+    lines.push(`- **兼容引擎**：${params.engine}`);
+  }
+  if (params.termsUrl) {
+    lines.push(`- **条款来源链接**：${params.termsUrl}`);
+  }
+  if (params.capturedAt) {
+    lines.push(`- **快照留存时间**：${params.capturedAt}`);
+  }
+
+  lines.push(
+    "",
+    "## 结构化授权条款核查表",
+    "",
+    "| 核查维度 | 条款结论 |",
+    "| :--- | :--- |",
+    `| 商用授权 (Commercial) | ${commercialLabel} |`,
+    `| 署名要求 (Attribution) | ${attributionLabel} |`,
+    `| 题材限制 (Content Restrictions) | ${restrictionsLabel} |`,
+    `| 公开独立干声 (Dry Vocal Stem) | ${dryStemLabel} |`,
+    `| 禁用于 AI 训练 (AI Training) | ${aiTrainingLabel} |`,
+    "",
+    "## 条款原文 / 摘要快照",
+    "",
+    params.snapshotText.trim() || "（未提供条款原文摘要）",
+    "",
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Creates a validated, Default-Deny normalized `VoicebankTerms` snapshot object and readable Markdown document.
+ * Any omitted permission defaults conservatively (`allowsCommercial: false`, `requiresAttribution: true`,
+ * `allowsDryStem: false`, `prohibitsAiTraining: true`).
+ */
+export function createVoicebankTermsSnapshot(
+  input: CreateVoicebankTermsSnapshotInput,
+): VoicebankTermsSnapshotBundle {
+  const capturedAt = input.capturedAt ?? new Date().toISOString();
+  const allowsCommercial = input.allowsCommercial === true;
+  const requiresAttribution = input.requiresAttribution !== false;
+  const contentRestrictions = (input.contentRestrictions ?? [])
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const allowsDryStem = input.allowsDryStem === true;
+  const prohibitsAiTraining =
+    typeof input.prohibitsAiTraining === "boolean"
+      ? input.prohibitsAiTraining
+      : typeof input.allowsAiTraining === "boolean"
+        ? !input.allowsAiTraining
+        : true;
+  const snapshotText = input.snapshotText.trim();
+
+  const snapshotMarkdown = formatVoicebankTermsSnapshotMarkdown({
+    voicebankName: input.voicebankName,
+    voicebankVersion: input.voicebankVersion,
+    engine: input.engine,
+    termsUrl: input.termsUrl,
+    capturedAt,
+    allowsCommercial,
+    requiresAttribution,
+    attributionText: input.attributionText?.trim() || undefined,
+    contentRestrictions,
+    allowsDryStem,
+    prohibitsAiTraining,
+    snapshotText,
+  });
+
+  const terms = VoicebankTermsSchema.parse({
+    voicebankName: input.voicebankName.trim(),
+    voicebankVersion: input.voicebankVersion?.trim() || undefined,
+    engine: input.engine,
+    termsUrl: input.termsUrl?.trim() || undefined,
+    capturedAt,
+    allowsCommercial,
+    requiresAttribution,
+    attributionText: input.attributionText?.trim() || undefined,
+    contentRestrictions,
+    allowsDryStem,
+    prohibitsAiTraining,
+    allowsAiTraining: !prohibitsAiTraining,
+    snapshotText,
+    snapshotMarkdown,
+  });
+
+  const slug = input.voicebankName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "voicebank";
+
+  return {
+    terms,
+    snapshotMarkdown,
+    snapshotFileName: `voicebank-${slug}-terms.md`,
+  };
+}
+
+/**
+ * Evaluates Default-Deny dry-stem release policy for a `Voicebank-Custom` asset.
+ * Isolated vocal dry stems are ONLY allowed for CC0/CC-BY Open Stems when:
+ * 1) A non-empty readable terms snapshot exists,
+ * 2) `allowsDryStem === true` is explicitly declared, AND
+ * 3) `allowsCommercial === true` (free-culture CC0/CC-BY permits commercial downstream use).
+ */
+export function evaluateVoicebankDryStemPolicy(
+  asset: Pick<AssetEntry, "id" | "title" | "author" | "sourceUrl" | "licenseSnapshotAt" | "voicebankTerms">,
+): VoicebankPolicyDecision {
+  const terms = asset.voicebankTerms;
+  const snapshotText = terms?.snapshotText?.trim() ?? "";
+  const hasTermsSnapshot = Boolean(terms && snapshotText.length > 0);
+  const allowsCommercial = terms?.allowsCommercial === true;
+  const requiresAttribution = terms?.requiresAttribution !== false;
+  const attributionText = terms?.attributionText?.trim() || undefined;
+  const contentRestrictions = (terms?.contentRestrictions ?? [])
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const allowsDryStemExplicit = terms?.allowsDryStem === true;
+  const prohibitsAiTraining = resolveProhibitsAiTraining(terms);
+
+  let dryStemAllowed = false;
+  let blockReason: string | undefined;
+
+  if (!hasTermsSnapshot) {
+    blockReason = "缺少可读的声库结构化条款快照（商用/署名/题材/干声/AI训练），默认拒绝公开独立人声干声。";
+  } else if (!allowsDryStemExplicit) {
+    blockReason =
+      "声库条款未明示允许公开独立人声干声（allowsDryStem 未开启），按默认保护策略拒绝以 CC0/CC-BY 放出独立干声。";
+  } else if (!allowsCommercial) {
+    blockReason =
+      "声库条款未允许商用（allowsCommercial=false），无法以自由文化协议（CC0/CC-BY）公开独立人声干声。";
+  } else {
+    dryStemAllowed = true;
+  }
+
+  const readableSnapshotMarkdown =
+    terms?.snapshotMarkdown?.trim() ||
+    formatVoicebankTermsSnapshotMarkdown({
+      voicebankName: terms?.voicebankName || asset.title,
+      author: asset.author,
+      voicebankVersion: terms?.voicebankVersion,
+      engine: terms?.engine,
+      termsUrl: terms?.termsUrl || asset.sourceUrl,
+      capturedAt: terms?.capturedAt || asset.licenseSnapshotAt,
+      allowsCommercial,
+      requiresAttribution,
+      attributionText,
+      contentRestrictions,
+      allowsDryStem: allowsDryStemExplicit,
+      prohibitsAiTraining,
+      snapshotText,
+    });
+
+  return {
+    hasTermsSnapshot,
+    allowsCommercial,
+    requiresAttribution,
+    attributionText,
+    contentRestrictions,
+    allowsDryStemExplicit,
+    prohibitsAiTraining,
+    dryStemAllowed,
+    dryStemPolicyStatus: dryStemAllowed ? "allowed-explicit" : "blocked-default-deny",
+    blockReason,
+    readableSnapshotMarkdown,
   };
 }

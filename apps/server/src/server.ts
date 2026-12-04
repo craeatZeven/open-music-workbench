@@ -736,6 +736,13 @@ export async function createWorkbenchServer(
       resolveSafeSubpath(options.songDir, "build/CREDITS.md"),
       creditsMarkdown,
     );
+    for (const vb of report.voicebankDisclosures) {
+      const safeAssetId = vb.assetId.replace(/[^A-Za-z0-9._-]+/g, "_");
+      await atomicWriteFile(
+        resolveSafeSubpath(options.songDir, `LICENSES/voicebank-${safeAssetId}-terms.md`),
+        vb.readableSnapshotMarkdown,
+      );
+    }
 
     return { lock, scannedSamples, unregistered, report, creditsMarkdown };
   });
@@ -964,6 +971,12 @@ export async function createWorkbenchServer(
       await atomicWriteFile(
         resolveSafeSubpath(options.songDir, `LICENSES/${safeSpdx}.txt`),
         licenseContent,
+      );
+    }
+    for (const [snapFile, snapMd] of Object.entries(built.voicebankSnapshotFiles)) {
+      await atomicWriteFile(
+        resolveSafeSubpath(options.songDir, `LICENSES/${snapFile}`),
+        snapMd,
       );
     }
 

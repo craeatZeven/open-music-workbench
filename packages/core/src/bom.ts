@@ -5,6 +5,7 @@ import type {
   OmpProject,
   PluginEntry,
 } from "./schema.js";
+import { evaluateVoicebankDryStemPolicy } from "./vocals.js";
 
 export type OpennessBadge =
   | "100% Reproducible"
@@ -29,6 +30,25 @@ export interface DeliverableLicenseResult {
   taintSources: string[];
 }
 
+export interface VoicebankDisclosure {
+  assetId: string;
+  title: string;
+  author: string;
+  sourceUrl: string;
+  engine?: string;
+  allowsCommercial: boolean;
+  requiresAttribution: boolean;
+  attributionText?: string;
+  contentRestrictions: string[];
+  allowsDryStem: boolean;
+  prohibitsAiTraining: boolean;
+  dryStemPolicyStatus: "allowed-explicit" | "blocked-default-deny";
+  blockReason?: string;
+  snapshotAt: string;
+  snapshotText: string;
+  readableSnapshotMarkdown: string;
+}
+
 export interface BomEvaluationReport {
   generatedAt: string;
   opennessBadge: OpennessBadge;
@@ -37,6 +57,7 @@ export interface BomEvaluationReport {
   canPublishOpenStems: boolean;
   deliverables: DeliverableLicenseResult[];
   findings: BomFinding[];
+  voicebankDisclosures: VoicebankDisclosure[];
   disclaimer: string;
 }
 
@@ -110,8 +131,10 @@ export function evaluateBomAndBadges(
     });
   }
 
-  // 2. Inspect individual assets for Unknown, NC/ND, Vocal rights, etc.
+  // 2. Inspect individual assets for Unknown, NC/ND, Vocal rights, Voicebank-Custom snapshots, etc.
   let hasExternalVoicebank = false;
+  const voicebankDisclosures: VoicebankDisclosure[] = [];
+  const voicebankPolicyMap = new Map<string, ReturnType<typeof evaluateVoicebankDryStemPolicy>>();
   for (const asset of lock.assets) {
     if (asset.category === "Unknown") {
       findings.push({
@@ -147,6 +170,51 @@ export function evaluateBomAndBadges(
     }
     if (asset.category === "Voicebank-Custom") {
       hasExternalVoicebank = true;
+      const policy = evaluateVoicebankDryStemPolicy(asset);
+      voicebankPolicyMap.set(asset.id, policy);
+      voicebankDisclosures.push({
+        assetId: asset.id,
+        title: asset.voicebankTerms?.voicebankName || asset.title,
+        author: asset.author,
+        sourceUrl: asset.voicebankTerms?.termsUrl || asset.sourceUrl,
+        engine: asset.voicebankTerms?.engine,
+        allowsCommercial: policy.allowsCommercial,
+        requiresAttribution: policy.requiresAttribution,
+        attributionText: policy.attributionText,
+        contentRestrictions: policy.contentRestrictions,
+        allowsDryStem: policy.allowsDryStemExplicit,
+        prohibitsAiTraining: policy.prohibitsAiTraining,
+        dryStemPolicyStatus: policy.dryStemPolicyStatus,
+        blockReason: policy.blockReason,
+        snapshotAt: asset.voicebankTerms?.capturedAt || asset.licenseSnapshotAt,
+        snapshotText: asset.voicebankTerms?.snapshotText?.trim() || "",
+        readableSnapshotMarkdown: policy.readableSnapshotMarkdown,
+      });
+
+      if (!policy.hasTermsSnapshot) {
+        findings.push({
+          severity: "blocker",
+          code: "VOICEBANK_TERMS_SNAPSHOT_MISSING",
+          target: asset.relativePath,
+          message: `虚拟歌手声库 "${asset.title}" 缺少可读的结构化条款快照（商用/署名/题材限制/干声公开/AI训练），已按默认保护策略阻断。`,
+        });
+      }
+      if (policy.prohibitsAiTraining) {
+        findings.push({
+          severity: "info",
+          code: "VOICEBANK_AI_TRAINING_PROHIBITED",
+          target: asset.relativePath,
+          message: `虚拟歌手声库 "${asset.title}" 条款禁用于 AI 训练/声纹克隆，下游二次创作须保留此限制声明。`,
+        });
+      }
+      if (policy.contentRestrictions.length > 0) {
+        findings.push({
+          severity: "info",
+          code: "VOICEBANK_CONTENT_RESTRICTIONS",
+          target: asset.relativePath,
+          message: `虚拟歌手声库 "${asset.title}" 附带题材限制：${policy.contentRestrictions.join("；")}。`,
+        });
+      }
     }
   }
 
@@ -193,17 +261,31 @@ export function evaluateBomAndBadges(
           message: `分轨 "${stem.fileName}" 暴露了仅限混音成品的商业受限采样 "${asset.title}"，严禁作为开源单轨二次分发！`,
         });
       } else if (asset.category === "Voicebank-Custom") {
-        if (asset.voicebankTerms?.allowsDryStem) {
-          stemCategories.add("Permissive-Attr");
-          taintSources.push(`${asset.title} (声库明示允许干声)`);
+        const policy = voicebankPolicyMap.get(asset.id) ?? evaluateVoicebankDryStemPolicy(asset);
+        if (policy.dryStemAllowed) {
+          stemCategories.add(policy.requiresAttribution ? "Permissive-Attr" : "Public-Open");
+          const clauseNotes: string[] = ["声库条款明示允许公开干声"];
+          if (policy.prohibitsAiTraining) clauseNotes.push("禁AI训练");
+          if (policy.contentRestrictions.length > 0) {
+            clauseNotes.push(`题材限制:${policy.contentRestrictions.join("/")}`);
+          }
+          taintSources.push(`${asset.title} (${clauseNotes.join(" · ")})`);
+          if (policy.prohibitsAiTraining || policy.contentRestrictions.length > 0) {
+            findings.push({
+              severity: "warning",
+              code: "VOICEBANK_DRY_STEM_CUSTOM_TERMS_NOTICE",
+              target: stem.fileName,
+              message: `分轨 "${stem.fileName}" 已按声库明示条款放行干声，但下游仍须遵守声库快照中的附加限制（${clauseNotes.slice(1).join("；")}）。`,
+            });
+          }
         } else {
           stemCategories.add("Voicebank-Custom");
-          taintSources.push(`${asset.title} (声库默认禁公开干声)`);
+          taintSources.push(`${asset.title} (声库干声默认保护拦截)`);
           findings.push({
             severity: "blocker",
             code: "VOICEBANK_DRY_STEM_BLOCKED",
             target: stem.fileName,
-            message: `分轨 "${stem.fileName}" 含虚拟歌手声库 "${asset.title}"，为防止下游用于 AI 训练或违约商用，默认拦截按 CC 开源独立干声！`,
+            message: `分轨 "${stem.fileName}" 含虚拟歌手声库 "${asset.title}"：${policy.blockReason ?? "条款未明示允许公开独立人声干声，默认拒绝按 CC0/CC-BY 放出！"}`,
           });
         }
       } else {
@@ -266,9 +348,15 @@ export function evaluateBomAndBadges(
       masterHasCommercialMixOnly = true;
       masterTaints.push(`${asset.title} (仅限混音成品)`);
     } else if (asset.category === "Voicebank-Custom") {
-      if (!asset.voicebankTerms?.allowsCommercial) {
+      const policy = voicebankPolicyMap.get(asset.id) ?? evaluateVoicebankDryStemPolicy(asset);
+      if (!policy.allowsCommercial) {
         masterCategories.add("Non-Free-NC");
-        masterTaints.push(`${asset.title} (声库禁商用)`);
+        masterTaints.push(`${asset.title} (声库禁止或未明示商用)`);
+      } else {
+        if (policy.requiresAttribution) {
+          masterCategories.add("Permissive-Attr");
+        }
+        masterTaints.push(`${asset.title} (外部虚拟歌手声库 · 需遵守条款快照)`);
       }
     } else {
       masterCategories.add(asset.category);
@@ -352,6 +440,7 @@ export function evaluateBomAndBadges(
     canPublishOpenStems,
     deliverables,
     findings,
+    voicebankDisclosures,
     disclaimer: LEGAL_DISCLAIMER,
   };
 }
@@ -402,8 +491,23 @@ export function generateCreditsMarkdown(
     }
   }
 
+  if (report.voicebankDisclosures.length > 0) {
+    lines.push("", "## 3. 虚拟歌手声库结构化条款快照 (Voicebank-Custom)", "");
+    lines.push("| 声库名称 | 商用 | 署名要求 | 题材限制 | 独立干声公开 | 禁 AI 训练 | 快照时间 |");
+    lines.push("| :--- | :---: | :--- | :--- | :---: | :---: | :--- |");
+    for (const vb of report.voicebankDisclosures) {
+      lines.push(
+        `| ${vb.title}${vb.engine ? ` (${vb.engine})` : ""} | ${vb.allowsCommercial ? "允许" : "禁止/未明示"} | ${vb.requiresAttribution ? (vb.attributionText || "必须署名") : "免署名"} | ${vb.contentRestrictions.length > 0 ? vb.contentRestrictions.join("；") : "无额外限制"} | ${vb.dryStemPolicyStatus === "allowed-explicit" ? "明示允许" : "默认保护拦截"} | ${vb.prohibitsAiTraining ? "禁止" : "允许"} | ${vb.snapshotAt} |`,
+      );
+    }
+    for (const vb of report.voicebankDisclosures) {
+      lines.push("", `### ${vb.title} 条款摘要快照`, "", vb.snapshotText || "（未提供条款摘要）");
+    }
+  }
+
   if (lock.plugins.length > 0) {
-    lines.push("", "## 3. 合成器与效果器工具链披露", "");
+    const sectionNo = report.voicebankDisclosures.length > 0 ? 4 : 3;
+    lines.push("", `## ${sectionNo}. 合成器与效果器工具链披露`, "");
     for (const p of lock.plugins) {
       lines.push(
         `- **${p.name}** (${p.format}${p.version ? ` v${p.version}` : ""}) — 许可证：\`${p.spdx}\`${p.sourceUrl ? ` · [项目主页](${p.sourceUrl})` : ""}`,
@@ -412,7 +516,9 @@ export function generateCreditsMarkdown(
   }
 
   if (extraMarkdown && extraMarkdown.trim().length > 0) {
-    lines.push("", "## 4. 创作者补充致谢 (Extra Credits)", "", extraMarkdown.trim());
+    const extraNo =
+      3 + (report.voicebankDisclosures.length > 0 ? 1 : 0) + (lock.plugins.length > 0 ? 1 : 0);
+    lines.push("", `## ${extraNo}. 创作者补充致谢 (Extra Credits)`, "", extraMarkdown.trim());
   }
 
   lines.push(
