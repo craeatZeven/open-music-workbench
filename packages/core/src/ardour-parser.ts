@@ -9,13 +9,61 @@ export interface ArdourSourceNode {
   suggestedRelativeOrigin: string;
 }
 
+export interface ArdourRegionNode {
+  id: string;
+  name: string;
+  /** Timeline start offset in samples (supports Ardour 7 numeric and Ardour 8 "a<samples>" temporal strings) */
+  positionSamples: number;
+  lengthSamples: number;
+  durationSec: number;
+  muted: boolean;
+  sourceIds: string[];
+  sourceOrigins: string[];
+}
+
 export interface ArdourPlaylistNode {
   id: string;
   name: string;
   type: string;
   origTrackId: string;
+  /** True when playlist is stored inside Ardour's <UnusedPlaylists> backup take pool */
+  isUnused: boolean;
   regionNames: string[];
   sourceIds: string[];
+  regions: ArdourRegionNode[];
+  totalDurationSec: number;
+}
+
+export interface ArdourTakeSummary {
+  playlistId: string;
+  playlistName: string;
+  takeIndex: number;
+  isActiveTake: boolean;
+  isUnusedPlaylist: boolean;
+  regionCount: number;
+  audibleRegionCount: number;
+  totalDurationSec: number;
+  sourceFiles: string[];
+  regions: ArdourRegionNode[];
+}
+
+export interface ArdourTrackTakesGroup {
+  routeId: string;
+  trackName: string;
+  trackType: string;
+  isVocalLike: boolean;
+  activePlaylistName?: string;
+  takeCount: number;
+  takes: ArdourTakeSummary[];
+}
+
+export interface ArdourTakesManifest {
+  sessionName: string;
+  sampleRate: number;
+  totalTracksWithTakes: number;
+  vocalTrackCount: number;
+  totalTakePlaylists: number;
+  trackGroups: ArdourTrackTakesGroup[];
 }
 
 export interface DetectedSoundbankRef {
@@ -263,39 +311,85 @@ export function parseArdourSessionXml(xml: string): ParsedArdourSession {
     }
   }
 
-  // 2. Parse <Playlists> and <UnusedPlaylists> for both active regions & multi-take counts
-  const playlists: ArdourPlaylistNode[] = [];
-  const playlistBlocks = [
-    xml.match(/<Playlists>([\s\S]*?)<\/Playlists>/)?.[1] ?? "",
-    xml.match(/<UnusedPlaylists>([\s\S]*?)<\/UnusedPlaylists>/)?.[1] ?? "",
-  ].join("\n");
+  // 2. Parse <Playlists> and <UnusedPlaylists> separately for active regions, timing, and multi-take pools
+  const sampleRate = Number(sessionAttrs["sample-rate"] ?? 48000) || 48000;
+  const sourceById = new Map<string, ArdourSourceNode>(sources.map((s) => [s.id, s]));
 
-  const plRe = /<Playlist\b([^>]*)>([\s\S]*?)<\/Playlist>/g;
-  let pm: RegExpExecArray | null;
-  while ((pm = plRe.exec(playlistBlocks)) !== null) {
-    const pa = parseAttributes(pm[1]!);
-    const body = pm[2]!;
-    const regionNames: string[] = [];
-    const sourceIdSet = new Set<string>();
-    const regRe = /<Region\b([^>]*)\/?>/g;
-    let rm: RegExpExecArray | null;
-    while ((rm = regRe.exec(body)) !== null) {
-      const ra = parseAttributes(rm[1]!);
-      if (ra["name"]) regionNames.push(ra["name"]);
-      for (const [k, v] of Object.entries(ra)) {
-        if (k.startsWith("source-") || k.startsWith("master-source-")) {
-          sourceIdSet.add(v);
-        }
-      }
+  const parseArdourSampleNumber = (raw?: string): number => {
+    if (!raw) return 0;
+    const trimmed = raw.trim();
+    // Ardour 8 Temporal::timepos_t / timecnt_t prefixes audio sample positions with "a" (e.g. "a48000")
+    if (/^a-?\d+$/i.test(trimmed)) {
+      return Math.max(0, Number(trimmed.slice(1)));
     }
-    playlists.push({
-      id: pa["id"] ?? "",
-      name: pa["name"] ?? "",
-      type: pa["type"] ?? "audio",
-      origTrackId: pa["orig-track-id"] ?? "",
-      regionNames,
-      sourceIds: [...sourceIdSet],
-    });
+    const direct = Number(trimmed);
+    return Number.isFinite(direct) ? Math.max(0, direct) : 0;
+  };
+
+  const playlists: ArdourPlaylistNode[] = [];
+  const playlistSections: Array<{ block: string; isUnused: boolean }> = [
+    { block: xml.match(/<Playlists>([\s\S]*?)<\/Playlists>/)?.[1] ?? "", isUnused: false },
+    { block: xml.match(/<UnusedPlaylists>([\s\S]*?)<\/UnusedPlaylists>/)?.[1] ?? "", isUnused: true },
+  ];
+
+  for (const { block, isUnused } of playlistSections) {
+    const plRe = /<Playlist\b([^>]*)>([\s\S]*?)<\/Playlist>/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = plRe.exec(block)) !== null) {
+      const pa = parseAttributes(pm[1]!);
+      const body = pm[2]!;
+      const regionNames: string[] = [];
+      const sourceIdSet = new Set<string>();
+      const regions: ArdourRegionNode[] = [];
+      let totalSamples = 0;
+
+      const regRe = /<Region\b([^>]*)\/?>/g;
+      let rm: RegExpExecArray | null;
+      while ((rm = regRe.exec(body)) !== null) {
+        const ra = parseAttributes(rm[1]!);
+        const regName = ra["name"] ?? "";
+        if (regName) regionNames.push(regName);
+        const regSourceIds: string[] = [];
+        for (const [k, v] of Object.entries(ra)) {
+          if (k.startsWith("source-") || k.startsWith("master-source-")) {
+            sourceIdSet.add(v);
+            if (!regSourceIds.includes(v)) regSourceIds.push(v);
+          }
+        }
+        const positionSamples = parseArdourSampleNumber(ra["position"]);
+        const lengthSamples = parseArdourSampleNumber(ra["length"]);
+        const muted = ra["muted"] === "1" || ra["muted"] === "yes";
+        const durationSec = Number((lengthSamples / sampleRate).toFixed(3));
+        if (!muted) totalSamples += lengthSamples;
+
+        const sourceOrigins = regSourceIds
+          .map((sid) => sourceById.get(sid)?.suggestedRelativeOrigin || sourceById.get(sid)?.name || sid)
+          .filter(Boolean);
+
+        regions.push({
+          id: ra["id"] ?? `${pa["id"] ?? "pl"}-reg-${regions.length + 1}`,
+          name: regName || `Region-${regions.length + 1}`,
+          positionSamples,
+          lengthSamples,
+          durationSec,
+          muted,
+          sourceIds: regSourceIds,
+          sourceOrigins,
+        });
+      }
+
+      playlists.push({
+        id: pa["id"] ?? "",
+        name: pa["name"] ?? "",
+        type: pa["type"] ?? "audio",
+        origTrackId: pa["orig-track-id"] ?? "",
+        isUnused,
+        regionNames,
+        sourceIds: [...sourceIdSet],
+        regions,
+        totalDurationSec: Number((totalSamples / sampleRate).toFixed(3)),
+      });
+    }
   }
 
   const playlistByName = new Map(playlists.map((p) => [p.name, p]));
@@ -603,5 +697,148 @@ export function reconcileLockWithArdourSession(
     updatedLock,
     discoveredPluginCount: sessionPluginKeys.size,
     unregisteredArdourAudioSources,
+  };
+}
+
+const VOCAL_TRACK_PATTERN = /vocal|vox|voice|lead|singer|mic|人声|主唱|干声|和声人声/i;
+
+/**
+ * Extracts per-track multi-take recording playlists (both active <Playlists> and backup <UnusedPlaylists>)
+ * from a parsed Ardour 7/8 session in strictly read-only mode (Phase 3 Takes management).
+ */
+export function extractArdourTrackTakes(parsed: ParsedArdourSession): ArdourTrackTakesGroup[] {
+  const sourceById = new Map<string, ArdourSourceNode>(parsed.sources.map((s) => [s.id, s]));
+  const nonMasterRoutes = parsed.routes.filter((r) => !r.isMaster);
+  const groups: ArdourTrackTakesGroup[] = [];
+
+  for (const route of nonMasterRoutes) {
+    const matchingPlaylists = parsed.playlists.filter((pl) => {
+      if (pl.origTrackId && pl.origTrackId === route.id) return true;
+      if (route.activePlaylistName && pl.name === route.activePlaylistName) return true;
+      // Ardour backup takes commonly follow "<TrackName>.1", "<TrackName>.2" naming
+      if (route.name && pl.name.startsWith(`${route.name}.`)) return true;
+      return false;
+    });
+
+    if (matchingPlaylists.length === 0) continue;
+
+    // Deduplicate by playlist id/name while keeping active take first
+    const seenKeys = new Set<string>();
+    const uniquePlaylists = matchingPlaylists.filter((pl) => {
+      const key = pl.id || pl.name;
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+
+    uniquePlaylists.sort((a, b) => {
+      const aActive = route.activePlaylistName ? a.name === route.activePlaylistName : !a.isUnused;
+      const bActive = route.activePlaylistName ? b.name === route.activePlaylistName : !b.isUnused;
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const takes: ArdourTakeSummary[] = uniquePlaylists.map((pl, idx) => {
+      const isActiveTake = route.activePlaylistName
+        ? pl.name === route.activePlaylistName
+        : !pl.isUnused && idx === 0;
+      const audibleRegionCount = pl.regions.filter((r) => !r.muted).length;
+      const sourceFiles = [
+        ...new Set(
+          pl.sourceIds
+            .map((sid) => sourceById.get(sid)?.suggestedRelativeOrigin || sourceById.get(sid)?.name || sid)
+            .filter(Boolean),
+        ),
+      ];
+
+      return {
+        playlistId: pl.id || `${route.id}-take-${idx + 1}`,
+        playlistName: pl.name || `${route.name} Take ${idx + 1}`,
+        takeIndex: idx + 1,
+        isActiveTake,
+        isUnusedPlaylist: pl.isUnused,
+        regionCount: pl.regions.length,
+        audibleRegionCount,
+        totalDurationSec: pl.totalDurationSec,
+        sourceFiles,
+        regions: pl.regions,
+      };
+    });
+
+    groups.push({
+      routeId: route.id,
+      trackName: route.name,
+      trackType: route.defaultType,
+      isVocalLike: VOCAL_TRACK_PATTERN.test(route.name),
+      activePlaylistName: route.activePlaylistName,
+      takeCount: takes.length,
+      takes,
+    });
+  }
+
+  // Prioritize vocal tracks and multi-take tracks for immediate visibility
+  groups.sort((a, b) => {
+    if (a.isVocalLike !== b.isVocalLike) return a.isVocalLike ? -1 : 1;
+    if (a.takeCount !== b.takeCount) return b.takeCount - a.takeCount;
+    return a.trackName.localeCompare(b.trackName);
+  });
+
+  return groups;
+}
+
+/**
+ * Deterministically recommends the best candidate take for comping/export review:
+ * - Prefers Ardour's active playlist when it contains audible regions.
+ * - Falls back to the backup take with highest audible duration/region count when active take is empty/muted.
+ */
+export function selectRecommendedTake(group: ArdourTrackTakesGroup): {
+  recommended: ArdourTakeSummary | null;
+  reason: string;
+} {
+  if (group.takes.length === 0) {
+    return {
+      recommended: null,
+      reason: `音轨「${group.trackName}」暂无可解析的录音 Playlist。`,
+    };
+  }
+
+  const active = group.takes.find((t) => t.isActiveTake);
+  if (active && active.audibleRegionCount > 0) {
+    return {
+      recommended: active,
+      reason: `沿用 Ardour 当前激活 Playlist「${active.playlistName}」（含 ${active.audibleRegionCount} 个有效音频切片，时长 ${active.totalDurationSec.toFixed(1)}s）。`,
+    };
+  }
+
+  const audibleTakes = group.takes
+    .filter((t) => t.audibleRegionCount > 0)
+    .sort((a, b) => b.totalDurationSec - a.totalDurationSec || b.audibleRegionCount - a.audibleRegionCount);
+
+  if (audibleTakes.length > 0) {
+    const best = audibleTakes[0]!;
+    return {
+      recommended: best,
+      reason: `当前激活 Playlist 无有效音频，建议在 Ardour 中切至备用 Take「${best.playlistName}」（${best.audibleRegionCount} 切片，${best.totalDurationSec.toFixed(1)}s）。`,
+    };
+  }
+
+  return {
+    recommended: active ?? group.takes[0]!,
+    reason: `音轨「${group.trackName}」的 ${group.takes.length} 个 Playlist 均无有效未静音音频切片，请确认实录干声是否已落盘。`,
+  };
+}
+
+/**
+ * Builds a complete read-only multi-take manifest summary for server endpoints and Stage 2 UI.
+ */
+export function buildArdourTakesManifest(parsed: ParsedArdourSession): ArdourTakesManifest {
+  const trackGroups = extractArdourTrackTakes(parsed);
+  return {
+    sessionName: parsed.sessionName,
+    sampleRate: parsed.sampleRate,
+    totalTracksWithTakes: trackGroups.length,
+    vocalTrackCount: trackGroups.filter((g) => g.isVocalLike).length,
+    totalTakePlaylists: trackGroups.reduce((sum, g) => sum + g.takeCount, 0),
+    trackGroups,
   };
 }

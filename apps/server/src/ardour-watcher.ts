@@ -2,8 +2,11 @@ import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  buildArdourTakesManifest,
   parseArdourSessionXml,
   reconcileLockWithArdourSession,
+  selectRecommendedTake,
+  type ArdourTakesManifest,
   type AssetsLock,
   type ParsedArdourSession,
 } from "@omp/core";
@@ -102,6 +105,13 @@ export interface ArdourParsedSummary {
   routeCount: number;
   sourceCount: number;
   totalTakePlaylists: number;
+  takesManifest: ArdourTakesManifest;
+  takeRecommendations: Array<{
+    routeId: string;
+    trackName: string;
+    recommendedPlaylistName: string | null;
+    reason: string;
+  }>;
   routes: Array<{
     id: string;
     name: string;
@@ -114,6 +124,16 @@ export interface ArdourParsedSummary {
 }
 
 export function summarizeParsedArdourSession(parsed: ParsedArdourSession): ArdourParsedSummary {
+  const takesManifest = buildArdourTakesManifest(parsed);
+  const takeRecommendations = takesManifest.trackGroups.map((group) => {
+    const rec = selectRecommendedTake(group);
+    return {
+      routeId: group.routeId,
+      trackName: group.trackName,
+      recommendedPlaylistName: rec.recommended?.playlistName ?? null,
+      reason: rec.reason,
+    };
+  });
   return {
     sessionName: parsed.sessionName,
     formatVersion: parsed.formatVersion,
@@ -121,6 +141,8 @@ export function summarizeParsedArdourSession(parsed: ParsedArdourSession): Ardou
     routeCount: parsed.routes.length,
     sourceCount: parsed.sources.length,
     totalTakePlaylists: parsed.routes.reduce((sum, r) => sum + r.takePlaylistsCount, 0),
+    takesManifest,
+    takeRecommendations,
     routes: parsed.routes.map((r) => ({
       id: r.id,
       name: r.name,

@@ -3173,6 +3173,60 @@ export function App() {
             </div>
           )}
 
+          {(ardourWatcher?.lastParsedSummary?.takesManifest?.trackGroups?.length ?? 0) > 0 && (
+            <div className="alert" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <strong>
+                  🎙️ Ardour 多遍实录干声 Takes 清单（
+                  {ardourWatcher?.lastParsedSummary?.takesManifest?.totalTracksWithTakes ?? 0} 轨 ·{" "}
+                  {ardourWatcher?.lastParsedSummary?.takesManifest?.totalTakePlaylists ?? 0} 遍 Playlist）
+                </strong>
+                <span className="pill" style={{ fontSize: 10.5 }}>
+                  只读镜像 · 不回写 .ardour
+                </span>
+              </div>
+              {((ardourWatcher?.lastParsedSummary?.takesManifest?.trackGroups ?? []) as any[]).map((grp: any) => (
+                <div
+                  key={grp.routeId}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "rgba(15, 23, 42, 0.5)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
+                    <strong>
+                      {grp.isVocalLike ? "🎤 " : "🎵 "}
+                      {grp.trackName}
+                    </strong>
+                    <span className="pill" style={{ fontSize: 10.5 }}>
+                      共 {grp.takeCount} 遍 Take
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    {(grp.takes as any[]).map((tk: any) => (
+                      <span
+                        key={tk.playlistId}
+                        className="pill"
+                        style={{
+                          color: tk.isActiveTake ? "var(--emerald)" : "var(--muted)",
+                          borderColor: tk.isActiveTake ? "rgba(52,195,143,0.45)" : undefined,
+                        }}
+                        title={tk.sourceFiles?.join(", ") || "无外部音频引用"}
+                      >
+                        {tk.isActiveTake ? "● 当前启用 · " : "○ 备用 · "}
+                        {tk.playlistName} ({tk.audibleRegionCount}/{tk.regionCount} 切片 ·{" "}
+                        {Number(tk.totalDurationSec ?? 0).toFixed(1)}s)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {bomReport.findings.map((f, i) => (
             <div key={i} className={`alert ${f.severity === "blocker" ? "alert-blocker" : ""}`}>
               <strong>
