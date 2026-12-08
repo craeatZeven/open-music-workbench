@@ -8,6 +8,7 @@ export * from "./dawproject.js";
 export * from "./recipes.js";
 export * from "./motif.js";
 export * from "./techniques.js";
+export * from "./arrangement-craft.js";
 export * from "./agent.js";
 export * from "./quick-tweaks.js";
 export * from "./tracks.js";

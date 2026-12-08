@@ -11,6 +11,7 @@ import {
   analyzeProjectTheory,
   applyMotionCardToSection,
   applyRecipeToSection,
+  auditArrangementQuality,
   bindLyricsToMelodyNotes,
   buildMotionCardAuditionProject,
   computeSectionContentHash,
@@ -32,6 +33,7 @@ import {
   getPlayableScaleKeyboard,
   quickComposeFromIdea,
   regenerateSingleSection,
+  reharmonizeSectionForMelody,
   removeAudioTrackClip,
   removeMidiTrackLayer,
   removeProjectSection,
@@ -58,6 +60,7 @@ import {
   type MotionInspirationCard,
   type MusicalMode,
   type OmpProject,
+  type ReharmonizeStyle,
   type SectionDevelopmentAction,
   type TheoryGlossaryCard,
   type TrackLayer,
@@ -302,6 +305,7 @@ export function App() {
   const [vbProhibitsAiTraining, setVbProhibitsAiTraining] = useState(true);
   const [vbSnapshotText, setVbSnapshotText] = useState("");
   const [lyricsDraft, setLyricsDraft] = useState<string>("月光落入森林");
+  const [reharmStyle, setReharmStyle] = useState<ReharmonizeStyle>("cinematic-epic");
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -310,6 +314,7 @@ export function App() {
   }
 
   const theory = useMemo(() => analyzeProjectTheory(project), [project]);
+  const arrangementAudit = useMemo(() => auditArrangementQuality(project), [project]);
   const sectionBoundsList = useMemo(() => getAllSectionTickBounds(project), [project]);
   const activeBounds = useMemo(
     () =>
@@ -1170,12 +1175,28 @@ export function App() {
     }
   }
 
-  function handleBrowserMidiDownload() {
-    const { midiBytes } = exportProjectToMidi(project, { drumMapTarget });
+  function handleBrowserMidiDownload(includeExpressionCc = false) {
+    const { midiBytes } = exportProjectToMidi(project, { drumMapTarget, includeExpressionCc });
     const safeId = (project.id || "open-song").replace(/[^A-Za-z0-9_-]/g, "-");
-    triggerBrowserDownload(`${safeId}-${drumMapTarget}.mid`, midiBytes, "audio/midi");
+    const suffix = includeExpressionCc ? `${drumMapTarget}-cc1-cc11` : drumMapTarget;
+    triggerBrowserDownload(`${safeId}-${suffix}.mid`, midiBytes, "audio/midi");
     setOpenMenu(null);
-    showToast(`📥 已下载 MIDI：${safeId}-${drumMapTarget}.mid`);
+    showToast(
+      includeExpressionCc
+        ? `🎻 已下载管弦表情 MIDI（含 CC1/CC11 呼吸曲线）：${safeId}-${suffix}.mid`
+        : `📥 已下载 MIDI：${safeId}-${suffix}.mid`,
+    );
+  }
+
+  function handleLockedMelodyReharmonize() {
+    if (handoff.compositionFrozen) return;
+    const res = reharmonizeSectionForMelody(project, activeBounds.section.id, reharmStyle);
+    setUndoStack((prev) => [...prev.slice(-14), project]);
+    markSectionHandEdited(res.project, activeBounds.section.id);
+    void saveProjectToDisk(res.project);
+    showToast(
+      `🎼 已锁定 ${res.preservedMelodyCount} 个主旋律音符，重配和声：${res.chordsSummary.join(" → ")}`,
+    );
   }
 
   function handleBrowserDawProjectDownload() {
@@ -1617,8 +1638,11 @@ export function App() {
                 </div>
                 <div className="pop-section">
                   <span className="pop-title">导出乐谱与跨软件工程</span>
-                  <button className="btn" onClick={handleBrowserMidiDownload}>
+                  <button className="btn" onClick={() => handleBrowserMidiDownload(false)}>
                     📥 导出标准 MIDI (.mid)
+                  </button>
+                  <button className="btn" onClick={() => handleBrowserMidiDownload(true)}>
+                    🎻 导出管弦表情 MIDI (含 CC1/CC11)
                   </button>
                   <button className="btn" onClick={handleBrowserDawProjectDownload}>
                     📥 导出通用工程 (.dawproject)
@@ -2910,6 +2934,76 @@ export function App() {
                       </button>
                     </div>
                   ))}
+
+                  {/* Staged Composition Refinement: Lock Melody -> Reharmonize */}
+                  <div className="diag-card">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: 12 }}>🎼 锁旋律重配和声 · {activeBounds.section.name}</strong>
+                      <span className="pill" style={{ fontSize: 10 }}>旋律 0 改动</span>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <select
+                        className="select"
+                        style={{ flex: 1, fontSize: 11.5 }}
+                        value={reharmStyle}
+                        disabled={handoff.compositionFrozen}
+                        onChange={(e) => setReharmStyle(e.target.value as ReharmonizeStyle)}
+                      >
+                        <option value="bright-pop">明媚流行 (王道进行)</option>
+                        <option value="cinematic-epic">影视史诗 (bVI / bVII 借用)</option>
+                        <option value="emotional-minor">感伤小调 (ivm6 / V7/vi)</option>
+                        <option value="jazz-lofi">爵士 Lo-fi (m9 / 13 延伸)</option>
+                        <option value="pentatonic-east">国风空灵 (sus2 / 四五度)</option>
+                      </select>
+                      <button
+                        className="btn btn-gold"
+                        style={{ padding: "5px 10px", fontSize: 11.5 }}
+                        disabled={handoff.compositionFrozen}
+                        onClick={handleLockedMelodyReharmonize}
+                      >
+                        重配和声
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Objective Arrangement Quality Auto-Audit */}
+                  <div className="diag-card">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: 12 }}>🩺 编曲好坏自动体检</strong>
+                      <span
+                        className="pill"
+                        style={{
+                          fontSize: 11,
+                          color:
+                            arrangementAudit.score >= 80
+                              ? "var(--emerald)"
+                              : arrangementAudit.score >= 65
+                                ? "var(--gold)"
+                                : "var(--rose)",
+                        }}
+                      >
+                        {arrangementAudit.score} 分 · {arrangementAudit.grade} 级
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {arrangementAudit.issues.slice(0, 3).map((iss) => (
+                        <div
+                          key={iss.id}
+                          style={{
+                            fontSize: 11.5,
+                            color: iss.severity === "good" ? "var(--emerald)" : "#cbd5e1",
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <strong>
+                            {iss.severity === "error" ? "⛔ " : iss.severity === "warn" ? "⚠️ " : "✅ "}
+                            {iss.title}
+                          </strong>
+                          <div style={{ color: "var(--muted)", fontSize: 11 }}>{iss.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
 
                   {/* Compact Motif & Section Quick Controls */}
                   <div className="diag-card">
