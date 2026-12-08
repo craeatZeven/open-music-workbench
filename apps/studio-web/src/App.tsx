@@ -4,6 +4,7 @@ import {
   GENRE_RECIPES,
   MOTION_INSPIRATION_CARDS,
   OmpProjectSchema,
+  SPATIAL_MIX_PRESETS,
   THEORY_GLOSSARY,
   addAudioTrackClip,
   addMidiTrackLayer,
@@ -11,6 +12,7 @@ import {
   analyzeProjectTheory,
   applyMotionCardToSection,
   applyRecipeToSection,
+  applySpatialMixPreset,
   auditArrangementQuality,
   bindLyricsToMelodyNotes,
   buildMotionCardAuditionProject,
@@ -62,6 +64,7 @@ import {
   type OmpProject,
   type ReharmonizeStyle,
   type SectionDevelopmentAction,
+  type SpatialMixPresetId,
   type TheoryGlossaryCard,
   type TrackLayer,
   type TrackSoundPalette,
@@ -306,6 +309,7 @@ export function App() {
   const [vbSnapshotText, setVbSnapshotText] = useState("");
   const [lyricsDraft, setLyricsDraft] = useState<string>("月光落入森林");
   const [reharmStyle, setReharmStyle] = useState<ReharmonizeStyle>("cinematic-epic");
+  const [activeSpatialPreset, setActiveSpatialPreset] = useState<SpatialMixPresetId | null>(null);
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -1024,11 +1028,25 @@ export function App() {
   function handleUpdateMidiTrack(
     layerId: string,
     patch: Partial<
-      Pick<TrackLayer, "name" | "instrumentPalette" | "instrumentId" | "gain" | "pan" | "muted" | "solo">
+      Pick<
+        TrackLayer,
+        "name" | "instrumentPalette" | "instrumentId" | "gain" | "pan" | "eq" | "reverbSend" | "muted" | "solo"
+      >
     >,
   ) {
     const updated = updateMidiTrackLayer(project, layerId, patch);
     void saveProjectToDisk(updated);
+  }
+
+  function handleApplySpatialMix(presetId: SpatialMixPresetId) {
+    const applied = applySpatialMixPreset(project, presetId);
+    setUndoStack((prev) => [...prev.slice(-14), project]);
+    setActiveSpatialPreset(presetId);
+    setReverbMix(applied.recommendedReverb);
+    void saveProjectToDisk(applied.project);
+    showToast(
+      `${applied.preset.icon} 已应用「${applied.preset.label}」三维声场（${applied.updatedTrackSummaries.length} 轨 Pan/Gain/HPF/EQ 已就位）`,
+    );
   }
 
   async function handleImportAudioFiles(fileList: FileList | File[], relinkId?: string | null) {
@@ -2963,6 +2981,36 @@ export function App() {
                       >
                         重配和声
                       </button>
+                    </div>
+                  </div>
+
+                  {/* 3D Spatial Soundstage & Initial Mix Channel-Strip Presets */}
+                  <div className="diag-card">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: 12 }}>🎧 三维声场与初混预设 (HPF + 3段EQ)</strong>
+                      <span className="pill" style={{ fontSize: 10 }}>
+                        {currentLayer.eq?.hpfHz ? `本轨 HPF ${currentLayer.eq.hpfHz}Hz` : "实时生效"}
+                      </span>
+                    </div>
+                    <div className="quick-chips">
+                      {(Object.keys(SPATIAL_MIX_PRESETS) as SpatialMixPresetId[]).map((pid) => {
+                        const meta = SPATIAL_MIX_PRESETS[pid];
+                        return (
+                          <button
+                            key={pid}
+                            className={`q-chip ${activeSpatialPreset === pid ? "active" : ""}`}
+                            title={meta.summary}
+                            onClick={() => handleApplySpatialMix(pid)}
+                          >
+                            {meta.icon} {meta.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.4 }}>
+                      {activeSpatialPreset
+                        ? SPATIAL_MIX_PRESETS[activeSpatialPreset].summary
+                        : "一键为所有音轨自动排布立体声坐席、高通去低频泥浆与三段 EQ，实时试听、WAV 导出与 Ardour 种子会话同步生效。"}
                     </div>
                   </div>
 

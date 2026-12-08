@@ -181,7 +181,16 @@ export function updateMidiTrackLayer(
   patch: Partial<
     Pick<
       TrackLayer,
-      "name" | "instrumentPalette" | "instrumentId" | "gain" | "pan" | "muted" | "solo" | "color"
+      | "name"
+      | "instrumentPalette"
+      | "instrumentId"
+      | "gain"
+      | "pan"
+      | "eq"
+      | "reverbSend"
+      | "muted"
+      | "solo"
+      | "color"
     >
   >,
 ): OmpProject {

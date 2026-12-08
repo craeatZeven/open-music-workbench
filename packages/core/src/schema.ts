@@ -72,6 +72,18 @@ export const NoteEventSchema = z.object({
 });
 export type NoteEvent = z.infer<typeof NoteEventSchema>;
 
+export const TrackEqSchema = z.object({
+  /** High-pass filter cutoff in Hz (0 = bypass; e.g. 100–160Hz cuts low-end mud on upper tracks) */
+  hpfHz: z.number().min(0).max(500).default(0),
+  /** Low shelf gain in dB (~180Hz) */
+  lowDb: z.number().min(-12).max(12).default(0),
+  /** Mid peaking gain in dB (~1.2kHz) */
+  midDb: z.number().min(-12).max(12).default(0),
+  /** High shelf gain in dB (~6kHz) */
+  highDb: z.number().min(-12).max(12).default(0),
+});
+export type TrackEq = z.infer<typeof TrackEqSchema>;
+
 export const TrackLayerSchema = z.object({
   id: z.string().min(1),
   role: LayerRoleSchema,
@@ -87,6 +99,10 @@ export const TrackLayerSchema = z.object({
   gain: z.number().min(0).max(1.5).optional(),
   /** Optional per-track stereo pan (-1.0 left to +1.0 right, default 0) */
   pan: z.number().min(-1).max(1).optional(),
+  /** Optional per-track high-pass filter & 3-band EQ channel strip */
+  eq: TrackEqSchema.optional(),
+  /** Optional per-track reverb depth send (0.0 dry to 1.0 hall) */
+  reverbSend: z.number().min(0).max(1).optional(),
   /** Optional per-track solo flag */
   solo: z.boolean().optional(),
   /** Optional accent hex color for UI */

@@ -3,6 +3,7 @@ import {
   type LayerRole,
   type OmpProject,
   type StudioSoundPalette,
+  type TrackEq,
 } from "@omp/core";
 import {
   ensureProjectSamplesLoaded,
@@ -680,9 +681,55 @@ function createChannelStrip(
   dest: AudioNode,
   gainValue = 1.0,
   panValue = 0,
+  eq?: TrackEq,
 ): AudioNode {
+  const inputNode = ctx.createGain();
+  inputNode.gain.setValueAtTime(1.0, ctx.currentTime);
+  let tail: AudioNode = inputNode;
+
+  // Per-track High-Pass Filter (cuts low-end mud on non-bass instruments)
+  if (eq && eq.hpfHz >= 20 && typeof ctx.createBiquadFilter === "function") {
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = "highpass";
+    hpf.frequency.setValueAtTime(Math.min(500, eq.hpfHz), ctx.currentTime);
+    hpf.Q.setValueAtTime(0.707, ctx.currentTime);
+    tail.connect(hpf);
+    tail = hpf;
+  }
+
+  // Per-track 3-Band Musical EQ (Low Shelf 180Hz / Mid Peaking 1.2kHz / High Shelf 6kHz)
+  if (eq && typeof ctx.createBiquadFilter === "function") {
+    if (Math.abs(eq.lowDb) >= 0.1) {
+      const low = ctx.createBiquadFilter();
+      low.type = "lowshelf";
+      low.frequency.setValueAtTime(180, ctx.currentTime);
+      low.gain.setValueAtTime(Math.max(-12, Math.min(12, eq.lowDb)), ctx.currentTime);
+      tail.connect(low);
+      tail = low;
+    }
+    if (Math.abs(eq.midDb) >= 0.1) {
+      const mid = ctx.createBiquadFilter();
+      mid.type = "peaking";
+      mid.frequency.setValueAtTime(1200, ctx.currentTime);
+      mid.Q.setValueAtTime(1.0, ctx.currentTime);
+      mid.gain.setValueAtTime(Math.max(-12, Math.min(12, eq.midDb)), ctx.currentTime);
+      tail.connect(mid);
+      tail = mid;
+    }
+    if (Math.abs(eq.highDb) >= 0.1) {
+      const high = ctx.createBiquadFilter();
+      high.type = "highshelf";
+      high.frequency.setValueAtTime(6000, ctx.currentTime);
+      high.gain.setValueAtTime(Math.max(-12, Math.min(12, eq.highDb)), ctx.currentTime);
+      tail.connect(high);
+      tail = high;
+    }
+  }
+
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(Math.max(0, Math.min(1.5, gainValue)), ctx.currentTime);
+  tail.connect(gain);
+
   if (typeof ctx.createStereoPanner === "function" && Math.abs(panValue) > 0.01) {
     const panner = ctx.createStereoPanner();
     panner.pan.setValueAtTime(Math.max(-1, Math.min(1, panValue)), ctx.currentTime);
@@ -690,7 +737,7 @@ function createChannelStrip(
   } else {
     gain.connect(dest);
   }
-  return gain;
+  return inputNode;
 }
 
 /**
@@ -727,7 +774,13 @@ function scheduleProjectPass(
     if (!isAudible) continue;
 
     const layerPalette: SoundPalette = layer.instrumentPalette ?? palette;
-    const stripDest = createChannelStrip(ctx, bus.input, layer.gain ?? 1.0, layer.pan ?? 0);
+    const stripDest = createChannelStrip(
+      ctx,
+      bus.input,
+      layer.gain ?? 1.0,
+      layer.pan ?? 0,
+      layer.eq,
+    );
 
     if (layer.role === "harmony") {
       primaryHarmonyActive = true;
@@ -759,7 +812,13 @@ function scheduleProjectPass(
   if (primaryHarmonyActive && !hasAudibleHarmonyNotes) {
     const firstHarm = project.layers.find((l) => l.role === "harmony");
     const harmPalette: SoundPalette = firstHarm?.instrumentPalette ?? palette;
-    const stripDest = createChannelStrip(ctx, bus.input, firstHarm?.gain ?? 1.0, firstHarm?.pan ?? 0);
+    const stripDest = createChannelStrip(
+      ctx,
+      bus.input,
+      firstHarm?.gain ?? 1.0,
+      firstHarm?.pan ?? 0,
+      firstHarm?.eq,
+    );
     for (const ch of project.chords) {
       if (ch.startTick < rangeStart || ch.startTick >= rangeEnd) continue;
       const midiList = getChordPreviewMidiNotes(ch.symbol);

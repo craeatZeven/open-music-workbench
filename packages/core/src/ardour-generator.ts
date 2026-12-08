@@ -1,4 +1,9 @@
 import { exportProjectToMidi, type DrumMapTarget } from "./midi.js";
+import {
+  applySpatialMixPreset,
+  resolveEffectiveTrackMix,
+  type SpatialMixPresetId,
+} from "./mixing.js";
 import type { OmpProject, TrackLayer } from "./schema.js";
 
 export interface GeneratedFileEntry {
@@ -10,6 +15,8 @@ export interface GeneratedFileEntry {
 export interface ArdourSeedOptions {
   sampleRate?: number;
   drumMapTarget?: DrumMapTarget;
+  /** Optional 3D spatial soundstage preset applied to initial Ardour mix parameters */
+  spatialMixPreset?: SpatialMixPresetId;
   /** LV2 synth URI for melodic tracks (defaults to Surge XT / Sfizz open-source LV2 URIs) */
   melodicSynthLv2Uri?: string;
   drumSamplerLv2Uri?: string;
@@ -59,7 +66,11 @@ export function generateArdourSeedSession(
   const drumLv2 = options?.drumSamplerLv2Uri ?? "http://sfztools.github.io/sfizz";
   const melodicLv2 = options?.melodicSynthLv2Uri ?? "https://surge-synthesizer.github.io/lv2/surge-xt";
 
-  const slug = sanitizeSlug(project.id);
+  const effectiveProject = options?.spatialMixPreset
+    ? applySpatialMixPreset(project, options.spatialMixPreset).project
+    : project;
+
+  const slug = sanitizeSlug(effectiveProject.id);
   const interchangeAudioDir = `interchange/${slug}/audiofiles`;
   const interchangeMidiDir = `interchange/${slug}/midifiles`;
   const directories = [
@@ -95,9 +106,9 @@ export function generateArdourSeedSession(
     `    </Route>`,
   );
 
-  project.layers.forEach((layer, idx) => {
+  effectiveProject.layers.forEach((layer, idx) => {
     const midiFileName = `0${idx + 1}-${layer.role}.mid`;
-    const singleProj = buildSingleLayerProject(project, layer);
+    const singleProj = buildSingleLayerProject(effectiveProject, layer);
     const { midiBytes } = exportProjectToMidi(singleProj, { drumMapTarget });
 
     files.push({
@@ -110,9 +121,19 @@ export function generateArdourSeedSession(
     const playlistId = allocId();
     const regionId = allocId();
     const synthProcId = allocId();
+    const ampProcId = allocId();
+    const pannerId = allocId();
 
     const lv2Uri = layer.role === "drums" || layer.role === "harmony" ? drumLv2 : melodicLv2;
     const lv2Name = lv2Uri.includes("sfizz") ? "Sfizz" : "Surge XT";
+    const mix = resolveEffectiveTrackMix(layer);
+    // Ardour stereo panner range is 0.0 (Hard Left) .. 0.5 (Center) .. 1.0 (Hard Right)
+    const ardourPanPos = Number(((mix.pan + 1) / 2).toFixed(3));
+    const hasCustomEq =
+      mix.eq.hpfHz >= 20 ||
+      Math.abs(mix.eq.lowDb) >= 0.1 ||
+      Math.abs(mix.eq.midDb) >= 0.1 ||
+      Math.abs(mix.eq.highDb) >= 0.1;
 
     // Strictly relative origin filename (Ardour resolves inside interchange/<slug>/midifiles/)
     sourceXmlLines.push(
@@ -121,14 +142,23 @@ export function generateArdourSeedSession(
 
     playlistXmlLines.push(
       `    <Playlist id="${playlistId}" name="${escapeXmlAttr(layer.name)}.1" type="midi" orig-track-id="${routeId}" shared-with-ids="" frozen="0">`,
-      `      <Region id="${regionId}" name="${escapeXmlAttr(layer.role)}" start="0" position="0" length="${totalSamples}" beat="0" length-beats="${totalTicks / project.ppq}" type="midi" source-0="${sourceId}" master-source-0="${sourceId}" opaque="0"/>`,
+      `      <Region id="${regionId}" name="${escapeXmlAttr(layer.role)}" start="0" position="0" length="${totalSamples}" beat="0" length-beats="${totalTicks / effectiveProject.ppq}" type="midi" source-0="${sourceId}" master-source-0="${sourceId}" opaque="0"/>`,
       `    </Playlist>`,
     );
 
+    const eqProcXml = hasCustomEq
+      ? [
+          `      <Processor id="${allocId()}" name="LSP Parametric Equalizer x8 Stereo" active="1" type="lv2" unique-id="http://lsp-plug.in/plugins/lv2/para_equalizer_x8_stereo" count="1" custom="0" omp-hpf-hz="${mix.eq.hpfHz}" omp-low-db="${mix.eq.lowDb}" omp-mid-db="${mix.eq.midDb}" omp-high-db="${mix.eq.highDb}"/>`,
+        ]
+      : [];
+
     routeXmlLines.push(
-      `    <Route id="${routeId}" name="${escapeXmlAttr(layer.name)}" default-type="midi" strict-io="1" active="1" muted="${layer.muted ? 1 : 0}" soloed="0">`,
+      `    <Route id="${routeId}" name="${escapeXmlAttr(layer.name)}" default-type="midi" strict-io="1" active="1" muted="${layer.muted ? 1 : 0}" soloed="${layer.solo ? 1 : 0}">`,
       `      <PresentationInfo order="${idx + 1}" flags="MidiTrack,OrderSet" color="2105376255"/>`,
       `      <Processor id="${synthProcId}" name="${escapeXmlAttr(lv2Name)}" active="1" type="lv2" unique-id="${escapeXmlAttr(lv2Uri)}" count="1" custom="0"/>`,
+      ...eqProcXml,
+      `      <Processor id="${ampProcId}" name="Amp" active="1" type="amp" gain="${mix.gain.toFixed(3)}"/>`,
+      `      <Pannable id="${pannerId}"><Controllable name="pan-azimuth" value="${ardourPanPos}"/></Pannable>`,
       `      <Diskstream playlist="${escapeXmlAttr(layer.name)}.1" id="${allocId()}" name="${escapeXmlAttr(layer.name)}" speed="1"/>`,
       `    </Route>`,
     );
