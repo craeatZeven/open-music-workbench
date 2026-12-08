@@ -13,6 +13,7 @@ import {
   buildMusicDirectorCliPrompt,
   createDefaultOmpProject,
   evaluateBomAndBadges,
+  explainProjectMusicTheoryPlain,
   exportProjectToMidi,
   exportToDawProject,
   generateArdourSeedSession,
@@ -22,8 +23,16 @@ import {
   type AssetsLock,
   type DrumMapTarget,
   type HandoffState,
+  type LicenseCategory,
   type OmpProject,
 } from "@omp/core";
+import {
+  LocalAssetLibraryStore,
+  buildFreesoundOAuth2AuthorizeUrl,
+  downloadFreesoundOriginalAsset,
+  searchFreesoundSafeSamples,
+  type FetchLike,
+} from "./asset-library.js";
 import {
   assertNoBundledPluginBinaries,
   compileAlbumShowcaseIndex,
@@ -75,6 +84,10 @@ export interface WorkbenchServerOptions {
   sessionToken?: string;
   ardourDebounceMs?: number;
   cliAgentRunner?: CliAgentRunner;
+  /** Optional SQLite path for cross-project asset library index (defaults to songDir/build/asset-library.sqlite) */
+  assetLibraryDbPath?: string;
+  /** Optional injectable fetch for offline Freesound OAuth2 tests */
+  freesoundFetchImpl?: FetchLike;
 }
 
 let atomicSeq = 0;
@@ -1101,6 +1114,148 @@ export async function createWorkbenchServer(
       plan: cliResult.plan,
       result: actionResult,
     };
+  });
+
+  const assetLibraryDbPath =
+    options.assetLibraryDbPath ?? path.join(options.songDir, "build", "asset-library.sqlite");
+  const assetLibrary = await LocalAssetLibraryStore.open(assetLibraryDbPath);
+  app.addHook("onClose", async () => {
+    assetLibrary.close();
+  });
+
+  // ==================== PHASE 3: GLOBAL LOCAL ASSET LIBRARY (SQLite) & FREESOUND OAUTH2 ====================
+  app.get("/api/library/assets", async (req) => {
+    const q = (req.query as Record<string, string | undefined>) ?? {};
+    const assets = assetLibrary.searchAssets({
+      query: q["q"],
+      licenseCategory: q["category"] as LicenseCategory | undefined,
+      spdx: q["spdx"],
+      tag: q["tag"],
+      limit: q["limit"] ? Number(q["limit"]) : 60,
+    });
+    return {
+      ok: true,
+      assets,
+      stats: assetLibrary.getStats(),
+    };
+  });
+
+  app.post("/api/library/scan", async (req) => {
+    const body = (req.body as { projectRef?: string } | undefined) ?? {};
+    const assetsDir = resolveSafeSubpath(options.songDir, "assets");
+    const lockPath = resolveSafeSubpath(options.songDir, "assets.lock.json");
+    const result = await assetLibrary.indexLocalDirectory(assetsDir, {
+      projectRef: body.projectRef ?? path.basename(options.songDir),
+      lockFilePath: lockPath,
+    });
+    return {
+      ok: true,
+      scannedCount: result.scannedCount,
+      indexedAssets: result.indexedAssets,
+      stats: assetLibrary.getStats(),
+    };
+  });
+
+  app.get("/api/library/freesound/status", async () => {
+    const clientId = process.env["FREESOUND_CLIENT_ID"]?.trim() || "";
+    const hasOAuthToken = Boolean(process.env["FREESOUND_ACCESS_TOKEN"]?.trim());
+    const hasApiKey = Boolean(process.env["FREESOUND_API_KEY"]?.trim());
+    return {
+      ok: true,
+      configuredForSearch: hasOAuthToken || hasApiKey,
+      configuredForOriginalDownload: hasOAuthToken,
+      authorizeUrl: clientId
+        ? buildFreesoundOAuth2AuthorizeUrl({ clientId, state: "omp-local" })
+        : null,
+      policyNote: "仅放行 CC0-1.0 与 CC-BY (3.0/4.0) 采样；自动拦截 CC-BY-NC / Sampling+。",
+    };
+  });
+
+  app.post("/api/library/freesound/search", async (req, reply) => {
+    const body = (req.body as { query?: string; apiToken?: string; pageSize?: number } | undefined) ?? {};
+    const query = (body.query ?? "").trim();
+    if (!query) {
+      return reply.code(400).send({ ok: false, error: "MISSING_QUERY", message: "请输入检索关键词。" });
+    }
+    const tokenValue =
+      body.apiToken?.trim() ||
+      process.env["FREESOUND_ACCESS_TOKEN"]?.trim() ||
+      process.env["FREESOUND_API_KEY"]?.trim() ||
+      "";
+    if (!tokenValue) {
+      return reply.code(400).send({
+        ok: false,
+        error: "FREESOUND_TOKEN_NOT_CONFIGURED",
+        message: "尚未配置 FREESOUND_ACCESS_TOKEN 或 FREESOUND_API_KEY。",
+      });
+    }
+    const isOAuthBearer = Boolean(
+      body.apiToken?.trim() ? false : process.env["FREESOUND_ACCESS_TOKEN"]?.trim(),
+    );
+    const result = await searchFreesoundSafeSamples({
+      query,
+      apiToken: tokenValue,
+      isOAuthBearer,
+      pageSize: body.pageSize,
+      fetchImpl: options.freesoundFetchImpl,
+    });
+    return { ok: true, ...result };
+  });
+
+  app.post("/api/library/freesound/download", async (req, reply) => {
+    const body = (req.body as { soundId?: number; oauthAccessToken?: string } | undefined) ?? {};
+    const soundId = Number(body.soundId);
+    if (!Number.isInteger(soundId) || soundId <= 0) {
+      return reply.code(400).send({ ok: false, error: "INVALID_SOUND_ID", message: "请提供合法的 Freesound soundId。" });
+    }
+    const oauthToken =
+      body.oauthAccessToken?.trim() || process.env["FREESOUND_ACCESS_TOKEN"]?.trim() || "";
+    if (!oauthToken) {
+      return reply.code(400).send({
+        ok: false,
+        error: "FREESOUND_OAUTH_TOKEN_REQUIRED",
+        message: "下载 Freesound 原文件需要 OAuth2 Bearer Token（请配置 FREESOUND_ACCESS_TOKEN）。",
+      });
+    }
+    try {
+      const cacheDir = resolveSafeSubpath(options.songDir, "assets/freesound-cache");
+      const downloaded = await downloadFreesoundOriginalAsset({
+        soundId,
+        oauthAccessToken: oauthToken,
+        cacheDir,
+        libraryStore: assetLibrary,
+        projectRef: path.basename(options.songDir),
+        fetchImpl: options.freesoundFetchImpl,
+      });
+      return {
+        ok: true,
+        record: downloaded.record,
+        stats: assetLibrary.getStats(),
+      };
+    } catch (err) {
+      const msg = (err as Error).message;
+      const isRejected = msg.includes("FREESOUND_LICENSE_REJECTED");
+      return reply.code(isRejected ? 403 : 502).send({
+        ok: false,
+        error: isRejected ? "FREESOUND_LICENSE_REJECTED" : "FREESOUND_DOWNLOAD_ERROR",
+        message: msg,
+      });
+    }
+  });
+
+  // ==================== PHASE 3: ANTI-PARROTING THEORY CO-PILOT ====================
+  app.post("/api/theory/explain", async (req) => {
+    const body = (req.body as { question?: string; sectionId?: string; project?: unknown } | undefined) ?? {};
+    const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
+    const project = body.project
+      ? OmpProjectSchema.parse(body.project)
+      : OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
+    const explanation = explainProjectMusicTheoryPlain(
+      project,
+      body.question ?? "",
+      body.sectionId,
+    );
+    return { ok: true, explanation };
   });
 
   return { app, sessionToken };

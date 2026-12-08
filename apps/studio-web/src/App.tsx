@@ -25,6 +25,7 @@ import {
   duplicateMidiTrackLayer,
   encodeProjectToShareToken,
   evaluateBomAndBadges,
+  explainProjectMusicTheoryPlain,
   exportProjectToDiffSingerDs,
   exportProjectToMidi,
   exportProjectToOpenUtauUstx,
@@ -65,6 +66,7 @@ import {
   type ReharmonizeStyle,
   type SectionDevelopmentAction,
   type SpatialMixPresetId,
+  type TheoryCopilotExplanation,
   type TheoryGlossaryCard,
   type TrackLayer,
   type TrackSoundPalette,
@@ -310,6 +312,12 @@ export function App() {
   const [lyricsDraft, setLyricsDraft] = useState<string>("月光落入森林");
   const [reharmStyle, setReharmStyle] = useState<ReharmonizeStyle>("cinematic-epic");
   const [activeSpatialPreset, setActiveSpatialPreset] = useState<SpatialMixPresetId | null>(null);
+  const [theoryQuestion, setTheoryQuestion] = useState<string>("");
+  const [theoryAnswer, setTheoryAnswer] = useState<TheoryCopilotExplanation | null>(null);
+  const [libraryQuery, setLibraryQuery] = useState<string>("");
+  const [libraryAssets, setLibraryAssets] = useState<Array<Record<string, any>>>([]);
+  const [libraryStats, setLibraryStats] = useState<{ totalAssets: number; dbPath?: string } | null>(null);
+  const [freesoundReady, setFreesoundReady] = useState<{ configuredForSearch: boolean; configuredForOriginalDownload: boolean } | null>(null);
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -1047,6 +1055,50 @@ export function App() {
     showToast(
       `${applied.preset.icon} 已应用「${applied.preset.label}」三维声场（${applied.updatedTrackSummaries.length} 轨 Pan/Gain/HPF/EQ 已就位）`,
     );
+  }
+
+  function handleAskTheoryCopilot(customQuestion?: string) {
+    const q = (customQuestion ?? theoryQuestion).trim() || "解读当前段落的调式、和弦与流派技法";
+    setTheoryQuestion(q);
+    const explained = explainProjectMusicTheoryPlain(project, q, activeBounds.section.id);
+    setTheoryAnswer(explained);
+  }
+
+  async function handleScanAssetLibrary() {
+    if (!token) return;
+    const res = await fetch("/api/library/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setLibraryStats(data.stats ?? null);
+      await handleSearchAssetLibrary(libraryQuery);
+      showToast(`🗂️ SQLite 素材库已索引 ${data.scannedCount ?? 0} 个本地采样文件`);
+    }
+  }
+
+  async function handleSearchAssetLibrary(qText: string) {
+    if (!token) return;
+    const qs = new URLSearchParams();
+    if (qText.trim()) qs.set("q", qText.trim());
+    const [res, fsRes] = await Promise.all([
+      fetch(`/api/library/assets?${qs.toString()}`, { headers: { "X-OMP-Token": token } }),
+      fetch("/api/library/freesound/status", { headers: { "X-OMP-Token": token } }),
+    ]);
+    if (res.ok) {
+      const data = await res.json();
+      setLibraryAssets(data.assets ?? []);
+      setLibraryStats(data.stats ?? null);
+    }
+    if (fsRes.ok) {
+      const fsData = await fsRes.json();
+      setFreesoundReady({
+        configuredForSearch: Boolean(fsData.configuredForSearch),
+        configuredForOriginalDownload: Boolean(fsData.configuredForOriginalDownload),
+      });
+    }
   }
 
   async function handleImportAudioFiles(fileList: FileList | File[], relinkId?: string | null) {
@@ -3014,6 +3066,63 @@ export function App() {
                     </div>
                   </div>
 
+                  {/* Anti-Parroting Music Theory Co-Pilot Q&A */}
+                  <div className="diag-card">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: 12 }}>🎓 乐理副驾通俗解读（防复述护栏）</strong>
+                      <span className="pill" style={{ fontSize: 10 }}>紧扣本曲</span>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <input
+                        className="input"
+                        style={{ flex: 1, fontSize: 11.5 }}
+                        placeholder="问：为什么用副属和弦 / 避免音怎么修？"
+                        value={theoryQuestion}
+                        onChange={(e) => setTheoryQuestion(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAskTheoryCopilot();
+                          }
+                        }}
+                      />
+                      <button
+                        className="btn"
+                        style={{ padding: "5px 10px", fontSize: 11.5 }}
+                        onClick={() => handleAskTheoryCopilot()}
+                      >
+                        解读
+                      </button>
+                    </div>
+                    <div className="quick-chips">
+                      <button className="q-chip" onClick={() => handleAskTheoryCopilot("解读本段调式与和弦推进")}>
+                        调式与和弦
+                      </button>
+                      <button className="q-chip" onClick={() => handleAskTheoryCopilot("为什么这里用副属和弦或借用和弦？")}>
+                        副属/借用
+                      </button>
+                      <button className="q-chip" onClick={() => handleAskTheoryCopilot("怎么避免低频浑浊和避免音摩擦？")}>
+                        避免音/低频
+                      </button>
+                    </div>
+                    {theoryAnswer && (
+                      <div
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "rgba(15, 23, 42, 0.55)",
+                          border: "1px solid var(--border)",
+                          fontSize: 11.5,
+                          lineHeight: 1.5,
+                          whiteSpace: "pre-wrap",
+                          color: "#e6dfd3",
+                        }}
+                      >
+                        {theoryAnswer.answer}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Objective Arrangement Quality Auto-Audit */}
                   <div className="diag-card">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -3544,6 +3653,53 @@ export function App() {
                   value={vbSnapshotText}
                   onChange={(e) => setVbSnapshotText(e.target.value)}
                 />
+              </div>
+            )}
+          </div>
+
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+              <h3 style={{ fontSize: 13.5 }}>
+                🗂️ 跨项目本地素材库索引 (SQLite) & Freesound 安全拉取
+              </h3>
+              <div className="row" style={{ gap: 6 }}>
+                {libraryStats && (
+                  <span className="pill" style={{ fontSize: 11 }}>
+                    已入库 {libraryStats.totalAssets} 条
+                  </span>
+                )}
+                {freesoundReady && (
+                  <span className="pill" style={{ fontSize: 11 }}>
+                    Freesound OAuth2：{freesoundReady.configuredForOriginalDownload ? "已就绪" : "待配置 Token"}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="按文件名、作者、标签或 SPDX（如 CC0 / CC-BY）检索跨项目采样..."
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleSearchAssetLibrary(libraryQuery);
+                }}
+              />
+              <button className="btn" disabled={!token} onClick={() => void handleSearchAssetLibrary(libraryQuery)}>
+                🔎 检索库
+              </button>
+              <button className="btn btn-primary" disabled={!token} onClick={() => void handleScanAssetLibrary()}>
+                📥 扫描本曲素材入库
+              </button>
+            </div>
+            {libraryAssets.length > 0 && (
+              <div className="row" style={{ marginTop: 8, gap: 6, flexWrap: "wrap" }}>
+                {libraryAssets.slice(0, 10).map((item) => (
+                  <span key={String(item.id)} className="pill" title={String(item.filePath)}>
+                    {String(item.title)} · <code>{String(item.spdx)}</code>
+                  </span>
+                ))}
               </div>
             )}
           </div>
