@@ -89,6 +89,7 @@ import { OpenAudioSourceWall } from "./instruments/OpenAudioSourceWall.js";
 import { QuickStudio } from "./quick/QuickStudio.js";
 import { SAMPLE_INSTRUMENT_MAP, parseGmInstrumentId } from "./sample-bank.js";
 import { getSf2PresetLabel } from "./sf2-loader.js";
+import { getSfzInstrumentLabel } from "./sfz-loader.js";
 
 type ActiveTab = "compose" | "bom" | "qc" | "showcase";
 type PlayScope = "full" | "section-loop" | "full-loop";
@@ -2385,7 +2386,11 @@ export function App() {
                           if (!currentLayer.instrumentId) return "36+乐器/SF2";
                           const gm = parseGmInstrumentId(currentLayer.instrumentId);
                           if (gm) return SAMPLE_INSTRUMENT_MAP[gm].name;
-                          return getSf2PresetLabel(currentLayer.instrumentId) ?? "自定义 SF2";
+                          return (
+                            getSfzInstrumentLabel(currentLayer.instrumentId) ??
+                            getSf2PresetLabel(currentLayer.instrumentId) ??
+                            "自定义音源"
+                          );
                         })()}
                       </button>
                     </div>

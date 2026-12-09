@@ -402,6 +402,17 @@ export async function createWorkbenchServer(
     if (!ok) return reply;
   });
 
+  // Phase 4: Cross-Origin Isolation headers (COOP/COEP) for AudioWorklet + SharedArrayBuffer / Sfizz WASM preview
+  app.addHook("onSend", async (_req, reply, payload) => {
+    if (!reply.hasHeader("Cross-Origin-Opener-Policy")) {
+      reply.header("Cross-Origin-Opener-Policy", "same-origin");
+    }
+    if (!reply.hasHeader("Cross-Origin-Embedder-Policy")) {
+      reply.header("Cross-Origin-Embedder-Policy", "credentialless");
+    }
+    return payload;
+  });
+
   const showcaseDistDir = resolveSafeSubpath(options.songDir, "build/showcase-dist");
   await mkdir(showcaseDistDir, { recursive: true });
   await app.register(fastifyStatic, {

@@ -13,9 +13,20 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     port: 5173,
+    headers: {
+      // Phase 4: Enable SharedArrayBuffer & AudioWorklet (Sfizz WASM ready) without blocking credentialless audio CDNs
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "credentialless",
+    },
     proxy: {
       "/api": "http://127.0.0.1:4321",
       "/showcase": "http://127.0.0.1:4321",
+    },
+  },
+  preview: {
+    headers: {
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "credentialless",
     },
   },
 });

@@ -15,6 +15,7 @@ import {
   SAMPLE_INSTRUMENT_MAP,
 } from "./sample-bank.js";
 import { resolveSf2SampleForNote } from "./sf2-loader.js";
+import { resolveSfzSampleForNote } from "./sfz-loader.js";
 
 export type SoundPalette = StudioSoundPalette;
 
@@ -150,6 +151,10 @@ function getAudioContext(): AudioContext {
   return activeCtx;
 }
 
+export function getSharedAudioContext(): AudioContext {
+  return getAudioContext();
+}
+
 /**
  * Call synchronously inside click/tap handlers (especially before `await`) so mobile/desktop
  * browsers keep the singleton AudioContext unlocked and ready to play immediately.
@@ -276,6 +281,40 @@ function scheduleVoice(
         : Math.min(
             startTime + sf2Hit.buffer.duration / Math.max(0.2, sf2Hit.playbackRate),
             holdEnd + sf2Hit.releaseSec,
+          );
+
+      gain.gain.setValueAtTime(0.0008, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + 0.008);
+      gain.gain.setValueAtTime(peak, Math.max(startTime + 0.01, holdEnd));
+      gain.gain.exponentialRampToValueAtTime(0.0008, Math.max(holdEnd + 0.04, stopAt));
+
+      src.connect(gain).connect(dest);
+      src.start(startTime);
+      src.stop(Math.max(startTime + 0.12, stopAt + 0.03));
+      return;
+    }
+  }
+
+  // 0.5. Support user-loaded local SFZ (.sfz + .wav/.ogg/.flac) multi-velocity instruments (Phase 4)
+  if (instrumentId?.startsWith("sfz:")) {
+    const sfzHit = resolveSfzSampleForNote(instrumentId, midi, velocity);
+    if (sfzHit) {
+      const src = ctx.createBufferSource();
+      src.buffer = sfzHit.buffer;
+      src.playbackRate.setValueAtTime(sfzHit.playbackRate, startTime);
+      if (sfzHit.loop) {
+        src.loop = true;
+      }
+
+      const gain = ctx.createGain();
+      const roleBalance = role === "harmony" ? 0.56 : role === "bass" ? 0.86 : 0.96;
+      const peak = Math.min(1.2, velNorm * sfzHit.gainScale * roleBalance);
+      const holdEnd = startTime + dur;
+      const stopAt = sfzHit.loop
+        ? holdEnd + sfzHit.releaseSec
+        : Math.min(
+            startTime + sfzHit.buffer.duration / Math.max(0.25, sfzHit.playbackRate),
+            holdEnd + sfzHit.releaseSec,
           );
 
       gain.gain.setValueAtTime(0.0008, startTime);

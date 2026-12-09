@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import type { TrackLayer } from "@omp/core";
-import { auditionCustomInstrument } from "../audio-engine.js";
+import { auditionCustomInstrument, getSharedAudioContext } from "../audio-engine.js";
 import {
   INSTRUMENT_CATEGORIES,
   SAMPLE_INSTRUMENT_CATALOG,
@@ -12,6 +12,13 @@ import {
   registerSf2File,
   removeLoadedSf2Bank,
 } from "../sf2-loader.js";
+import {
+  detectAudioWorkletIsolationReadiness,
+  formatSfzInstrumentId,
+  listLoadedSfzInstruments,
+  registerSfzFolderFiles,
+  removeLoadedSfzInstrument,
+} from "../sfz-loader.js";
 
 export interface InstrumentHubModalProps {
   open: boolean;
@@ -24,15 +31,18 @@ export interface InstrumentHubModalProps {
 
 export function InstrumentHubModal(props: InstrumentHubModalProps) {
   const { open, layers, initialTargetLayerId, onClose, onAssignInstrument, onToast } = props;
-  const [hubTab, setHubTab] = useState<"gm" | "sf2">("gm");
+  const [hubTab, setHubTab] = useState<"gm" | "sf2" | "sfz">("gm");
   const [targetLayerId, setTargetLayerId] = useState<string>(initialTargetLayerId);
   const [category, setCategory] = useState<InstrumentCategoryId | "all">("all");
   const [search, setSearch] = useState<string>("");
   const [auditioningId, setAuditioningId] = useState<string | null>(null);
   const [sf2Version, setSf2Version] = useState<number>(0);
   const [sf2Loading, setSf2Loading] = useState<boolean>(false);
+  const [sfzVersion, setSfzVersion] = useState<number>(0);
+  const [sfzLoading, setSfzLoading] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
   const sf2InputRef = useRef<HTMLInputElement | null>(null);
+  const sfzInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     if (open && initialTargetLayerId) {
@@ -59,6 +69,13 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
     void sf2Version;
     return listLoadedSf2Banks();
   }, [sf2Version]);
+
+  const sfzInstruments = useMemo(() => {
+    void sfzVersion;
+    return listLoadedSfzInstruments();
+  }, [sfzVersion]);
+
+  const isolationStatus = useMemo(() => detectAudioWorkletIsolationReadiness(), []);
 
   if (!open || !activeTarget) return null;
 
@@ -96,6 +113,27 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
     }
   }
 
+  async function handleSfzFiles(files: FileList | File[]) {
+    if (!files || files.length === 0) return;
+    setSfzLoading(true);
+    try {
+      const ctx = getSharedAudioContext();
+      const loadedList = await registerSfzFolderFiles(files, ctx);
+      setSfzVersion((v) => v + 1);
+      setHubTab("sfz");
+      const first = loadedList[0];
+      if (first) {
+        onToast(
+          `🎼 已载入 ${loadedList.length} 个 SFZ 音色（如「${first.name}」：${first.regions.length} 键区，${first.loadedSampleCount} 采样就绪）`,
+        );
+      }
+    } catch (err) {
+      onToast(`⚠️ SFZ 载入失败：${(err as Error).message}`);
+    } finally {
+      setSfzLoading(false);
+    }
+  }
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
@@ -120,7 +158,10 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
               🎻 内置 36 种真实乐器
             </button>
             <button className={hubTab === "sf2" ? "active" : ""} onClick={() => setHubTab("sf2")}>
-              📦 导入 .sf2 外部音源 {sf2Banks.length > 0 ? `(${sf2Banks.length})` : ""}
+              📦 导入 .sf2 {sf2Banks.length > 0 ? `(${sf2Banks.length})` : ""}
+            </button>
+            <button className={hubTab === "sfz" ? "active" : ""} onClick={() => setHubTab("sfz")}>
+              🎼 导入 .sfz 音色包 {sfzInstruments.length > 0 ? `(${sfzInstruments.length})` : ""}
             </button>
           </div>
 
@@ -220,6 +261,89 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
               })}
             </div>
           </>
+        ) : hubTab === "sfz" ? (
+          <div className="sf2-pane">
+            <div className="alert" style={{ marginBottom: 10, fontSize: 12 }}>
+              <strong>
+                {isolationStatus.wasmSfizzReady
+                  ? "🟢 COOP/COEP + AudioWorklet 跨源隔离已就绪（Sfizz WASM Ready）"
+                  : "🟡 纯前端 WebAudio SFZ 多力度采样引擎（跨源隔离未开启时自动运行）"}
+              </strong>
+              <div style={{ color: "var(--muted)", marginTop: 3 }}>{isolationStatus.hint}</div>
+            </div>
+
+            <div className="sf2-dropzone" onClick={() => sfzInputRef.current?.click()}>
+              <input
+                ref={sfzInputRef}
+                type="file"
+                multiple
+                accept=".sfz,.wav,.ogg,.flac,.mp3"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  if (e.target.files?.length) void handleSfzFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <div style={{ fontSize: 22 }}>🎼</div>
+              <strong style={{ fontSize: 13.5 }}>
+                {sfzLoading
+                  ? "⏳ 正在解析 SFZ 键区与多力度层采样..."
+                  : "点击选择本地开源 SFZ 文件及配套 WAV/OGG 采样（支持 VSCO 2 / Salamander / VCSL）"}
+              </strong>
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                支持 <code>&lt;control&gt;</code>、<code>#define</code>、<code>lokey/hikey</code>、<code>lovel/hivel</code> 多力度层与 48kHz WAV 导出
+              </div>
+            </div>
+
+            {sfzInstruments.length > 0 && (
+              <div className="sf2-banks-list">
+                {sfzInstruments.map((inst) => {
+                  const fullId = formatSfzInstrumentId(inst.id);
+                  const isEquipped = activeTarget.instrumentId === fullId;
+                  return (
+                    <div key={inst.id} className="sf2-bank-card">
+                      <div className="sf2-bank-head">
+                        <div>
+                          <strong>🎼 {inst.name}</strong>
+                          <span style={{ fontSize: 11, color: "var(--muted)", marginLeft: 8 }}>
+                            {inst.regions.length} 键区 · {inst.loadedSampleCount}/{inst.uniqueSamplePaths.length} 采样已载入
+                          </span>
+                        </div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <button className="gear-btn" onClick={() => void handleAudition(fullId)}>
+                            ▶ 试听
+                          </button>
+                          <button
+                            className="gear-btn"
+                            style={{
+                              color: isEquipped ? "#fbbf24" : "#bae6fd",
+                              background: isEquipped ? "rgba(245,158,11,0.18)" : "rgba(56,189,248,0.14)",
+                            }}
+                            onClick={() => {
+                              onAssignInstrument(activeTarget.id, fullId, `${inst.name} (SFZ)`);
+                              void handleAudition(fullId);
+                            }}
+                          >
+                            {isEquipped ? "已装" : "装配"}
+                          </button>
+                          <button
+                            className="gear-btn"
+                            onClick={() => {
+                              removeLoadedSfzInstrument(inst.id);
+                              setSfzVersion((v) => v + 1);
+                              onToast(`🗑️ 已卸载 SFZ「${inst.name}」`);
+                            }}
+                          >
+                            卸载
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="sf2-pane">
             <input
