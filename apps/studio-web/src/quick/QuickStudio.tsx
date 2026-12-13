@@ -46,6 +46,12 @@ export interface QuickStudioProps {
   onUndo: () => void;
   onExportWav: (seamlessLoop: boolean) => void;
   onCopyShareLink: () => void;
+  isDesktopMode?: boolean;
+  preparedWavReady?: boolean;
+  onDesktopDragMidi?: () => void;
+  onDesktopPrepareWav?: () => void;
+  onDesktopDragPreparedWav?: () => void;
+  onDesktopOpenHandoffDir?: () => void;
   onOpenExpertMode: (focusSectionId?: string) => void;
 }
 
@@ -442,6 +448,19 @@ export function QuickStudio(props: QuickStudioProps) {
             >
               {wavExportProgress ? `⏳ ${wavExportProgress}` : "📥 导出音频 (.wav)"}
             </button>
+            {props.isDesktopMode && (
+              <div
+                className="desktop-drag-pill"
+                draggable
+                title="桌面版专属：按住直接将 MIDI 拖进 Ardour / Reaper / FL Studio / Cubase / 桌面"
+                onDragStart={(e) => {
+                  e.preventDefault();
+                  props.onDesktopDragMidi?.();
+                }}
+              >
+                🧲 拖 MIDI 进 DAW
+              </div>
+            )}
             <button className="btn quick-ghost-btn" onClick={props.onCopyShareLink}>
               🔗 分享
             </button>
@@ -526,6 +545,37 @@ export function QuickStudio(props: QuickStudioProps) {
                 >
                   🔁 导出无缝循环版 (.wav)
                 </button>
+                {props.isDesktopMode && (
+                  <>
+                    {props.preparedWavReady ? (
+                      <div
+                        className="desktop-drag-chip ready"
+                        draggable
+                        title="按住直接将刚渲染好的无损 WAV 拖到 DAW 音轨"
+                        onDragStart={(e) => {
+                          e.preventDefault();
+                          props.onDesktopDragPreparedWav?.();
+                        }}
+                      >
+                        🧲 按住拖 WAV 进 DAW
+                      </div>
+                    ) : (
+                      <button
+                        className="btn"
+                        disabled={Boolean(wavExportProgress)}
+                        onClick={() => props.onDesktopPrepareWav?.()}
+                      >
+                        🎵 准备 WAV 拖出包
+                      </button>
+                    )}
+                    <button
+                      className="btn"
+                      onClick={() => props.onDesktopOpenHandoffDir?.()}
+                    >
+                      📂 打开 DAW 交接目录
+                    </button>
+                  </>
+                )}
                 {hasBackendToken && (
                   <select
                     className="select quick-engine-select"

@@ -2301,3 +2301,70 @@ body {
   display: flex;
   flex-direction: column;
 }
+
+/* ==================== Phase 4: Tauri Desktop Native DAW Drag-Out ==================== */
+.desktop-drag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px dashed rgba(232, 164, 58, 0.72);
+  background: rgba(232, 164, 58, 0.14);
+  color: #f6cd84;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: grab;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+
+.desktop-drag-pill:hover {
+  background: rgba(232, 164, 58, 0.24);
+  border-color: #f6cd84;
+  transform: translateY(-1px);
+}
+
+.desktop-drag-pill:active {
+  cursor: grabbing;
+}
+
+.desktop-handoff-box {
+  background: rgba(232, 164, 58, 0.06);
+  border: 1px solid rgba(232, 164, 58, 0.28);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.desktop-drag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(232, 164, 58, 0.55);
+  background: #171512;
+  color: #f3d69b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: grab;
+  user-select: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.desktop-drag-chip:hover {
+  background: rgba(232, 164, 58, 0.18);
+  border-color: #f6cd84;
+}
+
+.desktop-drag-chip.ready {
+  border-style: solid;
+  border-color: rgba(52, 195, 143, 0.75);
+  background: rgba(52, 195, 143, 0.15);
+  color: #8bf0ca;
+}
+
+.desktop-drag-chip:active {
+  cursor: grabbing;
+}

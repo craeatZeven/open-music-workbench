@@ -6,6 +6,7 @@ build/
 *.tsbuildinfo
 .cache/
 .ffmpeg-cache/
+apps/desktop/src-tauri/target/
 
 # External monitor / auto-snapshot artifacts (kept on disk, excluded from commits)
 README_v*.md

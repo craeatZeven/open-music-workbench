@@ -90,6 +90,14 @@ import { QuickStudio } from "./quick/QuickStudio.js";
 import { SAMPLE_INSTRUMENT_MAP, parseGmInstrumentId } from "./sample-bank.js";
 import { getSf2PresetLabel } from "./sf2-loader.js";
 import { getSfzInstrumentLabel } from "./sfz-loader.js";
+import {
+  isTauriDesktop,
+  openDesktopHandoffFolder,
+  saveBytesToDesktopHandoff,
+  startNativeDawDragBytes,
+  startNativeDawDragPrepared,
+  utf8StringToBytes,
+} from "./desktop-bridge.js";
 
 type ActiveTab = "compose" | "bom" | "qc" | "showcase";
 type PlayScope = "full" | "section-loop" | "full-loop";
@@ -298,6 +306,11 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playTick, setPlayTick] = useState<number>(0);
   const [hoveredNote, setHoveredNote] = useState<AnalyzedNote | null>(null);
+  const desktopMode = useMemo(() => isTauriDesktop(), []);
+  const [preparedWavDragFile, setPreparedWavDragFile] = useState<{
+    fileName: string;
+    signature: string;
+  } | null>(null);
 
   const [newSampleTitle, setNewSampleTitle] = useState("");
   const [newSampleAuthor, setNewSampleAuthor] = useState("");
@@ -1259,6 +1272,120 @@ export function App() {
     );
   }
 
+  const currentWavSignature = useMemo(() => {
+    const layerSig = project.layers
+      .map((l) => `${l.id}:${l.muted ? 1 : 0}:${l.instrumentId ?? ""}:${l.notes.length}`)
+      .join(",");
+    return `${project.id}|${project.title}|${project.bpm}|${soundPalette}|${reverbMix.toFixed(2)}|${layerSig}`;
+  }, [project, soundPalette, reverbMix]);
+
+  const preparedWavReady = Boolean(
+    preparedWavDragFile && preparedWavDragFile.signature === currentWavSignature,
+  );
+
+  function buildSafeProjectStem(): string {
+    const clean = (project.title || project.id || "open-music")
+      .replace(/[\\/:*?"<>|\s]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 36);
+    return clean || "open-music";
+  }
+
+  async function handleDesktopDragMidi(includeExpressionCc = false) {
+    if (!desktopMode) return;
+    try {
+      const { midiBytes } = exportProjectToMidi(project, { drumMapTarget, includeExpressionCc });
+      const stem = buildSafeProjectStem();
+      const suffix = includeExpressionCc ? "_cc1-cc11" : "";
+      const fileName = `${stem}_${Math.round(project.bpm)}bpm${suffix}.mid`;
+      const res = await startNativeDawDragBytes(fileName, midiBytes);
+      if (res.outcome === "dropped") {
+        showToast(`🧲 已拖入外部 DAW：${fileName}`);
+      }
+    } catch (err) {
+      showToast(`⚠️ 原生拖出 MIDI 失败：${(err as Error).message}`);
+    }
+  }
+
+  async function handleDesktopDragUstx() {
+    if (!desktopMode) return;
+    try {
+      const targetLayer =
+        project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
+        project.layers.find((l) => l.role === "melody");
+      const { ustxText } = exportProjectToOpenUtauUstx(project, { layerId: targetLayer?.id });
+      const fileName = `${buildSafeProjectStem()}.ustx`;
+      const res = await startNativeDawDragBytes(fileName, utf8StringToBytes(ustxText));
+      if (res.outcome === "dropped") {
+        showToast(`🧲 已拖入 OpenUTAU：${fileName}`);
+      }
+    } catch (err) {
+      showToast(`⚠️ 原生拖出 .ustx 失败：${(err as Error).message}`);
+    }
+  }
+
+  async function handleDesktopDragDs() {
+    if (!desktopMode) return;
+    try {
+      const targetLayer =
+        project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
+        project.layers.find((l) => l.role === "melody");
+      const { dsJson } = exportProjectToDiffSingerDs(project, { layerId: targetLayer?.id });
+      const fileName = `${buildSafeProjectStem()}.ds`;
+      const res = await startNativeDawDragBytes(fileName, utf8StringToBytes(dsJson));
+      if (res.outcome === "dropped") {
+        showToast(`🧲 已拖入 DiffSinger：${fileName}`);
+      }
+    } catch (err) {
+      showToast(`⚠️ 原生拖出 .ds 失败：${(err as Error).message}`);
+    }
+  }
+
+  async function handleDesktopPrepareWav(seamlessLoop = false) {
+    if (!desktopMode || wavExportProgress) return;
+    setWavExportProgress(seamlessLoop ? "准备无缝循环 WAV 拖出包..." : "准备 WAV 拖出包...");
+    try {
+      const { wavBytes, durationSec } = await renderProjectToWavBytes(project, {
+        soundPalette,
+        reverbMix,
+        seamlessLoop,
+        onProgress: (stage) => setWavExportProgress(stage),
+      });
+      const palLabel = SOUND_PALETTE_META[soundPalette].shortLabel;
+      const suffix = seamlessLoop ? "_loop" : "";
+      const fileName = `${buildSafeProjectStem()}_${palLabel}_${Math.round(project.bpm)}bpm${suffix}.wav`;
+      await saveBytesToDesktopHandoff(fileName, wavBytes);
+      setPreparedWavDragFile({ fileName, signature: currentWavSignature });
+      showToast(`✅ WAV 已就绪（${durationSec.toFixed(1)}s），现在可直接按住拖进 DAW！`);
+    } catch (err) {
+      showToast(`⚠️ 准备 WAV 失败：${(err as Error).message}`);
+    } finally {
+      setWavExportProgress(null);
+    }
+  }
+
+  async function handleDesktopDragPreparedWav() {
+    if (!desktopMode || !preparedWavReady || !preparedWavDragFile) return;
+    try {
+      const res = await startNativeDawDragPrepared(preparedWavDragFile.fileName);
+      if (res.outcome === "dropped") {
+        showToast(`🧲 已拖入外部 DAW：${preparedWavDragFile.fileName}`);
+      }
+    } catch (err) {
+      showToast(`⚠️ 原生拖出 WAV 失败：${(err as Error).message}`);
+    }
+  }
+
+  async function handleDesktopOpenHandoffDir() {
+    if (!desktopMode) return;
+    try {
+      const dir = await openDesktopHandoffFolder();
+      showToast(`📂 已打开 DAW 交接目录：${dir}`);
+    } catch (err) {
+      showToast(`⚠️ 打开目录失败：${(err as Error).message}`);
+    }
+  }
+
   function handleLockedMelodyReharmonize() {
     if (handoff.compositionFrozen) return;
     const res = reharmonizeSectionForMelody(project, activeBounds.section.id, reharmStyle);
@@ -1681,6 +1808,19 @@ export function App() {
         )}
 
         <div className="row" onClick={(e) => e.stopPropagation()}>
+          {desktopMode && (
+            <div
+              className="desktop-drag-pill"
+              draggable
+              title="按住直接拖拽到 Ardour / Reaper / FL Studio / Cubase / Ableton 音轨，或拖到桌面"
+              onDragStart={(e) => {
+                e.preventDefault();
+                void handleDesktopDragMidi(false);
+              }}
+            >
+              🧲 拖 MIDI 进 DAW
+            </div>
+          )}
           <div className="pop-anchor">
             <button
               className="btn"
@@ -1690,6 +1830,84 @@ export function App() {
             </button>
             {openMenu === "export" && (
               <div className="popover">
+                {desktopMode && (
+                  <div className="pop-section desktop-handoff-box">
+                    <span className="pop-title">🧲 桌面版原生拖入 DAW（按住直接拖到音轨）</span>
+                    <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                      <div
+                        className="desktop-drag-chip"
+                        draggable
+                        onDragStart={(e) => {
+                          e.preventDefault();
+                          void handleDesktopDragMidi(false);
+                        }}
+                      >
+                        🧲 拖出标准 MIDI (.mid)
+                      </div>
+                      <div
+                        className="desktop-drag-chip"
+                        draggable
+                        onDragStart={(e) => {
+                          e.preventDefault();
+                          void handleDesktopDragMidi(true);
+                        }}
+                      >
+                        🎻 拖出管弦表情 (.mid)
+                      </div>
+                      <div
+                        className="desktop-drag-chip"
+                        draggable
+                        onDragStart={(e) => {
+                          e.preventDefault();
+                          void handleDesktopDragUstx();
+                        }}
+                      >
+                        🎤 拖出 OpenUTAU (.ustx)
+                      </div>
+                      <div
+                        className="desktop-drag-chip"
+                        draggable
+                        onDragStart={(e) => {
+                          e.preventDefault();
+                          void handleDesktopDragDs();
+                        }}
+                      >
+                        🎙️ 拖出 DiffSinger (.ds)
+                      </div>
+                    </div>
+                    <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                      {preparedWavReady ? (
+                        <div
+                          className="desktop-drag-chip ready"
+                          draggable
+                          style={{ flex: 1, justifyContent: "center" }}
+                          onDragStart={(e) => {
+                            e.preventDefault();
+                            void handleDesktopDragPreparedWav();
+                          }}
+                        >
+                          🧲 按住拖出 WAV 到 DAW
+                        </div>
+                      ) : (
+                        <button
+                          className="btn"
+                          style={{ flex: 1 }}
+                          disabled={Boolean(wavExportProgress)}
+                          onClick={() => void handleDesktopPrepareWav(false)}
+                        >
+                          {wavExportProgress ? `⏳ ${wavExportProgress}` : "🎵 准备 WAV 拖出包"}
+                        </button>
+                      )}
+                      <button
+                        className="btn"
+                        title="在资源管理器中打开本地 DAW 交接目录"
+                        onClick={() => void handleDesktopOpenHandoffDir()}
+                      >
+                        📂 交接目录
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="pop-section">
                   <span className="pop-title">直接导出立体声音频（48kHz 防削波）</span>
                   <button
@@ -1862,6 +2080,12 @@ export function App() {
           onUndo={handleUndo}
           onExportWav={(loop) => void handleExportWav(loop)}
           onCopyShareLink={() => void handleCopyShareLink()}
+          isDesktopMode={desktopMode}
+          preparedWavReady={preparedWavReady}
+          onDesktopDragMidi={() => void handleDesktopDragMidi(false)}
+          onDesktopPrepareWav={() => void handleDesktopPrepareWav(false)}
+          onDesktopDragPreparedWav={() => void handleDesktopDragPreparedWav()}
+          onDesktopOpenHandoffDir={() => void handleDesktopOpenHandoffDir()}
           onOpenExpertMode={(focusSecId) => {
             if (focusSecId) setSelectedSectionId(focusSecId);
             switchStudioMode("expert");
