@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from "react";
 import {
-  QUICK_IDEA_PRESETS,
+  ALL_GENRE_BLUEPRINTS,
   buildPlainRecipeSummary,
   getAllSectionTickBounds,
+  getGenreBlueprint,
   getProjectDurationSeconds,
+  type AllGenreId,
+  type GenreCategoryId,
   type LayerRole,
   type OmpProject,
 } from "@omp/core";
@@ -30,6 +33,7 @@ export interface QuickStudioProps {
   onChangeAgentEngine: (engine: "offline" | "agy" | "claude") => void;
   onRenameTitle: (title: string) => void;
   onGenerateIdea: (ideaText: string) => void;
+  onComposeGenre?: (genreId: AllGenreId) => void;
   onRerollAll: (forceIncludeLocked?: boolean) => void;
   onShiftMood: (direction: "brighter" | "darker", forceIncludeLocked?: boolean) => void;
   onShiftEnergy: (direction: "calmer" | "intense", forceIncludeLocked?: boolean) => void;
@@ -135,8 +139,22 @@ export function QuickStudio(props: QuickStudioProps) {
   } = props;
 
   const [ideaInput, setIdeaInput] = useState("");
+  const [genreCategory, setGenreCategory] = useState<GenreCategoryId>("modern-rhythm");
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(false);
   const [showProTheory, setShowProTheory] = useState(false);
+
+  const activeGenre = useMemo(() => {
+    for (const tag of project.genreTags ?? []) {
+      const hit = getGenreBlueprint(tag);
+      if (hit) return hit;
+    }
+    return undefined;
+  }, [project.genreTags]);
+
+  const visibleGenres = useMemo(
+    () => ALL_GENRE_BLUEPRINTS.filter((g) => g.category === genreCategory),
+    [genreCategory],
+  );
 
   const boundsList = useMemo(() => getAllSectionTickBounds(project), [project]);
   const totalTicks = boundsList[boundsList.length - 1]?.endTick ?? project.ppq * 16;
@@ -195,7 +213,7 @@ export function QuickStudio(props: QuickStudioProps) {
             className="quick-idea-input"
             value={ideaInput}
             disabled={agentBusy || compositionFrozen}
-            placeholder="例如：深夜雨窗边的独行钢琴、奇幻森林清晨探索、日系青春片尾..."
+            placeholder="输入任意流派或画面：赛博 Synthwave、重金属双踩、Trap 808、爵士摇摆、国风五声、好莱坞史诗..."
             onChange={(e) => setIdeaInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -213,21 +231,47 @@ export function QuickStudio(props: QuickStudioProps) {
           </button>
         </div>
 
-        <div className="quick-presets">
-          {QUICK_IDEA_PRESETS.map((preset) => (
+        <div className="quick-genre-bar">
+          <div className="quick-genre-tabs" role="tablist" aria-label="16 大全音乐流派分类">
             <button
-              key={preset.id}
-              className="quick-preset-chip"
-              disabled={agentBusy || compositionFrozen}
-              onClick={() => {
-                setIdeaInput(preset.prompt);
-                props.onGenerateIdea(preset.prompt);
-              }}
+              type="button"
+              role="tab"
+              aria-selected={genreCategory === "modern-rhythm"}
+              className={`quick-genre-tab ${genreCategory === "modern-rhythm" ? "active" : ""}`}
+              onClick={() => setGenreCategory("modern-rhythm")}
             >
-              <span>{preset.icon}</span>
-              <span>{preset.label}</span>
+              🎧 现代律动 (8)
             </button>
-          ))}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={genreCategory === "cinematic-world"}
+              className={`quick-genre-tab ${genreCategory === "cinematic-world" ? "active" : ""}`}
+              onClick={() => setGenreCategory("cinematic-world")}
+            >
+              🎬 影视 · 民族 · 古典 (8)
+            </button>
+            <span className="quick-genre-hint">覆盖全行业 16 流派专业曲式、真实鼓律动与空间混音</span>
+          </div>
+
+          <div className="quick-presets">
+            {visibleGenres.map((g) => (
+              <button
+                key={g.id}
+                className={`quick-preset-chip ${activeGenre?.id === g.id ? "active" : ""}`}
+                disabled={agentBusy || compositionFrozen}
+                title={`${g.name}（${g.defaultBpm} BPM · ${g.subgenres}）— ${g.craftSummary}`}
+                onClick={() => {
+                  setIdeaInput(g.name);
+                  if (props.onComposeGenre) props.onComposeGenre(g.id);
+                  else props.onGenerateIdea(g.name);
+                }}
+              >
+                <span>{g.icon}</span>
+                <span>{g.shortLabel}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -618,6 +662,22 @@ export function QuickStudio(props: QuickStudioProps) {
                     </div>
                   </div>
                 ))}
+                {activeGenre && (
+                  <div className="quick-recipe-row">
+                    <span className="quick-recipe-key">流派精髓</span>
+                    <div className="quick-recipe-val">
+                      <div>
+                        {activeGenre.icon} <strong>{activeGenre.name}</strong> · {activeGenre.craftSummary}
+                      </div>
+                      <div className="quick-genre-pitfall">
+                        <span>🛡️ 避坑：{activeGenre.antiPitfalls[0]}</span>
+                        {showProTheory && (
+                          <span> · 免费音源推荐：{activeGenre.freeLibrariesHint}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -381,6 +381,183 @@ function scheduleVoice(
   }
 
   if (role === "drums") {
+    const kit = instrumentId?.startsWith("synth:") ? instrumentId.slice(6) : null;
+    if (kit) {
+      const is808 = kit === "808-kit";
+      const isRock = kit === "rock-kit";
+      const isJazz = kit === "jazz-kit";
+      const isLofi = kit === "lofi-kit";
+
+      // Cached short white-noise buffer helper (created safely on target BaseAudioContext)
+      const makeNoiseSource = (durationSec: number) => {
+        const len = Math.max(64, Math.floor(ctx.sampleRate * durationSec));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        // Deterministic fast PRNG so offline WAV exports stay 100% reproducible
+        let state = (midi * 9973 + Math.round(startTime * 1000)) | 1;
+        for (let i = 0; i < len; i += 1) {
+          state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+          ch[i] = (state / 0xffffffff) * 2 - 1;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        return src;
+      };
+
+      if (midi === 35 || midi === 36) {
+        // Kick Drum: pitch-swept sine + transient click (808 deeper tail; rock tighter punch; jazz soft feather)
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        const startHz = isRock ? 168 : is808 ? 135 : isJazz ? 112 : 148;
+        const endHz = is808 ? 38 : isRock ? 48 : isJazz ? 54 : 46;
+        const decay = is808 ? 0.34 : isRock ? 0.16 : isJazz ? 0.18 : 0.22;
+        osc.frequency.setValueAtTime(startHz, startTime);
+        osc.frequency.exponentialRampToValueAtTime(endHz, startTime + (is808 ? 0.08 : 0.05));
+        const peak = velNorm * (isJazz ? 0.22 : is808 ? 0.44 : 0.38);
+        gain.gain.setValueAtTime(0.001, startTime);
+        gain.gain.linearRampToValueAtTime(peak, startTime + 0.003);
+        gain.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
+        osc.connect(gain).connect(dest);
+        osc.start(startTime);
+        osc.stop(startTime + decay + 0.02);
+
+        if (isRock || !isJazz) {
+          // Subtle beater click transient
+          const click = makeNoiseSource(0.02);
+          const bp = ctx.createBiquadFilter();
+          bp.type = "bandpass";
+          bp.frequency.setValueAtTime(isRock ? 3800 : 2600, startTime);
+          const cg = ctx.createGain();
+          cg.gain.setValueAtTime(velNorm * (isRock ? 0.16 : 0.08), startTime);
+          cg.gain.exponentialRampToValueAtTime(0.001, startTime + 0.018);
+          click.connect(bp).connect(cg).connect(dest);
+          click.start(startTime);
+        }
+        return;
+      }
+
+      if (midi === 37) {
+        // Side-stick / Rimshot / Bossa Clave
+        const osc = ctx.createOscillator();
+        const bp = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(920, startTime);
+        osc.frequency.exponentialRampToValueAtTime(420, startTime + 0.035);
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(1400, startTime);
+        bp.Q.setValueAtTime(3.2, startTime);
+        gain.gain.setValueAtTime(velNorm * 0.26, startTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.055);
+        osc.connect(bp).connect(gain).connect(dest);
+        osc.start(startTime);
+        osc.stop(startTime + 0.065);
+        return;
+      }
+
+      if (midi === 38 || midi === 39 || midi === 40) {
+        // Snare (38/40) or Multi-tap Hand Clap (39)
+        const isClap = midi === 39;
+        const decay = isClap ? 0.16 : isRock ? 0.17 : isJazz ? 0.12 : isLofi ? 0.14 : 0.18;
+        const noise = makeNoiseSource(decay + 0.03);
+        const filter = ctx.createBiquadFilter();
+        filter.type = isClap ? "bandpass" : "highpass";
+        filter.frequency.setValueAtTime(isClap ? 1500 : isLofi ? 1200 : 1700, startTime);
+        if (isClap) filter.Q.setValueAtTime(1.4, startTime);
+        const ng = ctx.createGain();
+        if (isClap) {
+          // 3-burst clap transient
+          ng.gain.setValueAtTime(0.001, startTime);
+          ng.gain.linearRampToValueAtTime(velNorm * 0.26, startTime + 0.003);
+          ng.gain.linearRampToValueAtTime(velNorm * 0.08, startTime + 0.011);
+          ng.gain.linearRampToValueAtTime(velNorm * 0.28, startTime + 0.018);
+          ng.gain.linearRampToValueAtTime(velNorm * 0.1, startTime + 0.028);
+          ng.gain.linearRampToValueAtTime(velNorm * 0.3, startTime + 0.035);
+          ng.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
+        } else {
+          ng.gain.setValueAtTime(velNorm * (isJazz ? 0.14 : 0.28), startTime);
+          ng.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
+        }
+        noise.connect(filter).connect(ng).connect(dest);
+        noise.start(startTime);
+
+        if (!isClap) {
+          const body = ctx.createOscillator();
+          const bg = ctx.createGain();
+          body.type = "triangle";
+          body.frequency.setValueAtTime(isRock ? 215 : 185, startTime);
+          body.frequency.exponentialRampToValueAtTime(118, startTime + 0.07);
+          bg.gain.setValueAtTime(velNorm * (isJazz ? 0.12 : 0.24), startTime);
+          bg.gain.exponentialRampToValueAtTime(0.001, startTime + 0.1);
+          body.connect(bg).connect(dest);
+          body.start(startTime);
+          body.stop(startTime + 0.11);
+        }
+        return;
+      }
+
+      if (midi === 42 || midi === 44 || midi === 46) {
+        // Closed HH (42), Pedal HH (44), Open HH (46)
+        const isOpen = midi === 46;
+        const decay = isOpen ? 0.24 : midi === 44 ? 0.06 : 0.048;
+        const noise = makeNoiseSource(decay + 0.02);
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.setValueAtTime(isLofi ? 4800 : 6800, startTime);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(velNorm * (isOpen ? 0.17 : 0.14), startTime);
+        gain.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
+        noise.connect(hp).connect(gain).connect(dest);
+        noise.start(startTime);
+        return;
+      }
+
+      if (midi === 49 || midi === 51 || midi === 52 || midi === 53 || midi === 57) {
+        // Ride (51/53) vs Crash/China (49/52/57)
+        const isRide = midi === 51 || midi === 53;
+        const decay = isRide ? 0.42 : 0.85;
+        const noise = makeNoiseSource(decay + 0.05);
+        const bp = ctx.createBiquadFilter();
+        bp.type = isRide ? "bandpass" : "highpass";
+        bp.frequency.setValueAtTime(isRide ? 5600 : 3600, startTime);
+        if (isRide) bp.Q.setValueAtTime(1.8, startTime);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(velNorm * (isRide ? 0.14 : 0.2), startTime);
+        gain.gain.exponentialRampToValueAtTime(0.0008, startTime + decay);
+        noise.connect(bp).connect(gain).connect(dest);
+        noise.start(startTime);
+
+        if (isRide) {
+          // Metallic jazz ride ping
+          const ping = ctx.createOscillator();
+          const pg = ctx.createGain();
+          ping.type = "sine";
+          ping.frequency.setValueAtTime(midi === 53 ? 1180 : 880, startTime);
+          pg.gain.setValueAtTime(velNorm * 0.06, startTime);
+          pg.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.28);
+          ping.connect(pg).connect(dest);
+          ping.start(startTime);
+          ping.stop(startTime + 0.3);
+        }
+        return;
+      }
+
+      // Toms & miscellaneous percussion (41, 43, 45, 47, 48, 50)
+      const tomOsc = ctx.createOscillator();
+      const tomGain = ctx.createGain();
+      const baseHz = Math.max(70, Math.min(260, 75 + (midi - 41) * 18));
+      tomOsc.type = "sine";
+      tomOsc.frequency.setValueAtTime(baseHz * 1.45, startTime);
+      tomOsc.frequency.exponentialRampToValueAtTime(baseHz, startTime + 0.14);
+      tomGain.gain.setValueAtTime(velNorm * 0.28, startTime);
+      tomGain.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.24);
+      tomOsc.connect(tomGain).connect(dest);
+      tomOsc.start(startTime);
+      tomOsc.stop(startTime + 0.26);
+      return;
+    }
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     const isKick = midi <= 37;

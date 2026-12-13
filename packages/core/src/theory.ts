@@ -167,6 +167,9 @@ export const MODE_INTERVALS: Record<MusicalMode, number[]> = {
   mixolydian: [0, 2, 4, 5, 7, 9, 10],
   "pentatonic-major": [0, 2, 4, 7, 9],
   "pentatonic-minor": [0, 3, 5, 7, 10],
+  "harmonic-minor": [0, 2, 3, 5, 7, 8, 11],
+  "phrygian-dominant": [0, 1, 4, 5, 7, 8, 10],
+  "miyako-bushi": [0, 1, 5, 7, 8],
 };
 
 export function isMajorFamilyMode(mode: MusicalMode): boolean {

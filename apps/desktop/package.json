@@ -9,6 +9,6 @@
     "gen:icons": "node ./scripts/gen-icons.mjs",
     "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "build:release": "cargo build --release --manifest-path src-tauri/Cargo.toml"
+    "build:release": "cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml"
   }
 }

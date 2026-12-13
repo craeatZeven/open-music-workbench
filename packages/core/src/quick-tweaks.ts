@@ -6,6 +6,12 @@ import {
   type StudioSoundPalette,
 } from "./agent.js";
 import {
+  composeFullSongByGenre,
+  matchGenreFromPrompt,
+  type AllGenreId,
+  type GenreBlueprint,
+} from "./genres-catalog.js";
+import {
   developSectionArrangement,
   generateMotifInSection,
   getAllSectionTickBounds,
@@ -68,6 +74,18 @@ const MODE_PLAIN_COLOR: Record<MusicalMode, { plain: string; pro: string }> = {
     plain: "空灵沉静，带一点孤侠与古风苍凉感",
     pro: "小调五声音阶（羽调式五声），留白感强，适配竹林、古刹与静谧战斗前奏。",
   },
+  "harmonic-minor": {
+    plain: "戏剧张力拉满，带古典悲壮、探戈激情或金属史诗感",
+    pro: "和声小调（Harmonic Minor，含升高导音 7 与增二度 b6→7），重金属、探戈、UK Drill 与魔王 Boss 战核心音阶。",
+  },
+  "phrygian-dominant": {
+    plain: "强烈异域燃感，带着大漠、弗拉门戈与反派史诗气息",
+    pro: "弗里吉亚属调式（Phrygian Dominant / Hijaz，含 b2→3 增二度），适合史诗反派、世界融合与交响金属。",
+  },
+  "miyako-bushi": {
+    plain: "幽玄和风，带着京都古社、樱雪与日系器乐气韵",
+    pro: "日本都节音阶（Miyako-bushi，1-b2-4-5-b6），靠小二度与四度悬置呈现纯正和风，禁用西式 V7→I 功能套路。",
+  },
 };
 
 const MODE_CHORD_TEMPLATES: Record<MusicalMode, Array<{ semitone: number; suffix: string }>> = {
@@ -119,6 +137,24 @@ const MODE_CHORD_TEMPLATES: Record<MusicalMode, Array<{ semitone: number; suffix
     { semitone: 5, suffix: "m7" },
     { semitone: 0, suffix: "m9" },
   ],
+  "harmonic-minor": [
+    { semitone: 0, suffix: "m" },
+    { semitone: 5, suffix: "m" },
+    { semitone: 8, suffix: "maj7" },
+    { semitone: 7, suffix: "7" },
+  ],
+  "phrygian-dominant": [
+    { semitone: 0, suffix: "" },
+    { semitone: 1, suffix: "" },
+    { semitone: 10, suffix: "m" },
+    { semitone: 0, suffix: "" },
+  ],
+  "miyako-bushi": [
+    { semitone: 0, suffix: "sus4" },
+    { semitone: 1, suffix: "maj7" },
+    { semitone: 5, suffix: "sus2" },
+    { semitone: 0, suffix: "sus4" },
+  ],
 };
 
 const SHARP_NOTES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -165,11 +201,44 @@ export interface QuickComposeResult extends AgentActionResult {
   autoFixedAvoidCount: number;
   plainReason: string;
   proReason: string;
+  matchedGenre?: GenreBlueprint;
+}
+
+/**
+ * Composes a complete multi-section song directly from one of the 16 industry GenreBlueprints.
+ */
+export function quickComposeByGenre(
+  baseProject: OmpProject,
+  genreId: AllGenreId,
+  seed: number,
+  options?: { title?: string },
+): QuickComposeResult {
+  const res = composeFullSongByGenre(baseProject, genreId, seed, options);
+  const firstSec = res.project.sections[0];
+  const modeDesc = firstSec ? MODE_PLAIN_COLOR[firstSec.keyMode] : MODE_PLAIN_COLOR.major;
+  const plainReason = `已按「${res.genre.name}」行业法则生成 ${res.project.sections.length} 段曲式（${res.project.sections.map((s) => s.name).join(" → ")}）：${res.genre.craftSummary}`;
+  const proReason = `${res.summary} · ${modeDesc.pro} · 避坑提示：${res.genre.antiPitfalls[0]}`;
+
+  return {
+    project: res.project,
+    reply: plainReason,
+    appliedSummary: `✨ ${res.genre.icon} ${res.genre.shortLabel}（${res.project.bpm} BPM · ${res.project.sections.length} 段）`,
+    focusSectionId: res.project.sections[0]?.id,
+    recommendedPalette: res.genre.defaultPalette,
+    recommendedReverb: res.genre.defaultReverb,
+    autoPlayMode: "full",
+    autoFixedAvoidCount: res.autoFixedAvoidCount,
+    plainReason,
+    proReason,
+    matchedGenre: res.genre,
+  };
 }
 
 /**
  * Runs the standard 4-step composition workflow for a one-click idea prompt:
  * 1) Multi-section structure -> 2) Mode & chords -> 3) 4-layer melody/harmony/bass/pulse -> 4) Avoid-note cleanup.
+ * Automatically routes explicit genre requests (Rock, Metal, EDM, Trap, Jazz, R&B, Synthwave, Tango, Guofeng, etc.)
+ * through the 16-genre industry craft catalog while preserving 3-act scene director flows.
  */
 export function quickComposeFromIdea(
   baseProject: OmpProject,
@@ -178,6 +247,15 @@ export function quickComposeFromIdea(
 ): QuickComposeResult {
   const activeId = baseProject.sections[0]?.id ?? "sec-intro";
   const prompt = ideaPrompt.trim() || "治愈温暖的三段式钢琴探索曲";
+
+  // Check if user requested one of the 16 explicit music genres (unless explicitly asking for legacy forest/church 3-act scenes)
+  const isLegacyScene = /森林|教堂|废墟|新手村/.test(prompt);
+  const matchedGenre = isLegacyScene ? null : matchGenreFromPrompt(prompt);
+  if (matchedGenre) {
+    const customTitle = prompt.length <= 16 ? prompt : `${matchedGenre.shortLabel} · ${prompt.slice(0, 10)}`;
+    return quickComposeByGenre(baseProject, matchedGenre.id, seed, { title: customTitle });
+  }
+
   // Encourage 3-act arc if the user gives a short scene prompt so one-click results feel complete
   const enrichedPrompt =
     prompt.length <= 18 && !/段|尾声|安静|燃|高潮|流动/.test(prompt)

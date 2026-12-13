@@ -25,6 +25,9 @@ export const MusicalModeSchema = z.enum([
   "mixolydian",
   "pentatonic-major",
   "pentatonic-minor",
+  "harmonic-minor",
+  "phrygian-dominant",
+  "miyako-bushi",
 ]);
 export type MusicalMode = z.infer<typeof MusicalModeSchema>;
 

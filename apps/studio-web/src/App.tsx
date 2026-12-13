@@ -34,6 +34,7 @@ import {
   getAllSectionTickBounds,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
+  quickComposeByGenre,
   quickComposeFromIdea,
   regenerateSingleSection,
   reharmonizeSectionForMelody,
@@ -48,6 +49,7 @@ import {
   updateMidiTrackLayer,
   updateProjectSection,
   type AgentDiagnosticActionId,
+  type AllGenreId,
   type AnalyzedNote,
   type AssetsLock,
   type AudioTrackClip,
@@ -151,6 +153,9 @@ const MODE_LABELS: Record<MusicalMode, string> = {
   mixolydian: "开阔叙事 (Mixolydian)",
   "pentatonic-major": "清新五声 (Major Pent)",
   "pentatonic-minor": "东方古风 (Minor Pent)",
+  "harmonic-minor": "戏剧和声小调 (Harmonic Minor)",
+  "phrygian-dominant": "异域弗里吉亚 (Phrygian Dom)",
+  "miyako-bushi": "日系都节音阶 (Miyako-bushi)",
 };
 
 const SECTION_ACCENTS = ["#10b981", "#f59e0b", "#38bdf8", "#a855f7", "#f43f5e", "#fb923c"];
@@ -799,6 +804,33 @@ export function App() {
     void saveProjectToDisk(res.project);
     showToast(`✨ 一键成曲完成：${res.appliedSummary}`);
     startPlayback("full", res.project, nextPal, nextRev, res.focusSectionId ?? res.project.sections[0]?.id);
+  }
+
+  function handleQuickComposeByGenre(genreId: AllGenreId) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    unlockWebAudio();
+    setLastSkippedLockedNotice(null);
+    const nextSeed = agentSeed + 1;
+    setAgentSeed(nextSeed);
+
+    const res = quickComposeByGenre(project, genreId, nextSeed);
+    const nextPal = res.recommendedPalette ?? soundPalette;
+    const nextRev = res.recommendedReverb ?? reverbMix;
+    if (res.recommendedPalette) setSoundPalette(res.recommendedPalette);
+    if (res.recommendedReverb !== undefined) setReverbMix(res.recommendedReverb);
+    if (res.focusSectionId) setSelectedSectionId(res.focusSectionId);
+    setSectionLocks({});
+    setAutoFixedAvoidCount(res.autoFixedAvoidCount);
+    setLastPlainReason(res.plainReason);
+    void saveProjectToDisk(res.project);
+    showToast(`🎼 全流派行业模板就绪：${res.appliedSummary}`);
+    startPlayback(
+      "full",
+      res.project,
+      nextPal,
+      nextRev,
+      res.focusSectionId ?? res.project.sections[0]?.id,
+    );
   }
 
   function handleQuickRerollAll(forceIncludeLocked = false) {
@@ -2051,6 +2083,7 @@ export function App() {
           onChangeAgentEngine={(eng) => setAgentEngine(eng)}
           onRenameTitle={(title) => void saveProjectToDisk({ ...project, title })}
           onGenerateIdea={(idea) => void handleQuickGenerateIdea(idea)}
+          onComposeGenre={(genreId) => handleQuickComposeByGenre(genreId)}
           onRerollAll={(force) => handleQuickRerollAll(force)}
           onShiftMood={(dir, force) => handleQuickShiftMood(dir, force)}
           onShiftEnergy={(dir, force) => handleQuickShiftEnergy(dir, force)}
@@ -2607,7 +2640,17 @@ export function App() {
                       >
                         🎻{" "}
                         {(() => {
-                          if (!currentLayer.instrumentId) return "36+乐器/SF2";
+                          if (!currentLayer.instrumentId) return "56+乐器/SF2/SFZ";
+                          if (currentLayer.instrumentId.startsWith("synth:")) {
+                            const synthLabels: Record<string, string> = {
+                              "synth:acoustic-kit": "🥁 流行原声鼓组",
+                              "synth:rock-kit": "🥁 摇滚/金属双踩鼓",
+                              "synth:808-kit": "🥁 EDM/Trap 808鼓",
+                              "synth:jazz-kit": "🥁 爵士 Ride 刷子鼓",
+                              "synth:lofi-kit": "🥁 Lo-Fi 复古鼓组",
+                            };
+                            return synthLabels[currentLayer.instrumentId] ?? "🥁 合成鼓组";
+                          }
                           const gm = parseGmInstrumentId(currentLayer.instrumentId);
                           if (gm) return SAMPLE_INSTRUMENT_MAP[gm].name;
                           return (

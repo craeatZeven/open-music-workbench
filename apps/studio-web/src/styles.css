@@ -2368,3 +2368,60 @@ body {
 .desktop-drag-chip:active {
   cursor: grabbing;
 }
+
+/* ==================== All-Genre 16 Industry Blueprints Strip ==================== */
+.quick-genre-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-genre-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-genre-tab {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.quick-genre-tab:hover {
+  color: var(--text);
+  border-color: var(--border-hi);
+}
+
+.quick-genre-tab.active {
+  background: rgba(232, 164, 58, 0.18);
+  border-color: rgba(232, 164, 58, 0.65);
+  color: #f6cd84;
+}
+
+.quick-genre-hint {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+  margin-left: 4px;
+}
+
+.quick-preset-chip.active {
+  background: rgba(232, 164, 58, 0.2);
+  border-color: rgba(232, 164, 58, 0.72);
+  color: #fbe1ad;
+}
+
+.quick-genre-pitfall {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #c8bfa9;
+  opacity: 0.9;
+}

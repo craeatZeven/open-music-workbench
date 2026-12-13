@@ -39,6 +39,7 @@ export type SampleInstrumentId =
   | "music_box"
   | "harpsichord"
   | "church_organ"
+  | "rock_organ"
   | "celesta"
   | "accordion"
   | "violin"
@@ -52,26 +53,45 @@ export type SampleInstrumentId =
   | "koto"
   | "shamisen"
   | "sitar"
+  | "fiddle"
+  | "banjo"
   | "taiko_drum"
   | "acoustic_guitar_nylon"
   | "acoustic_guitar_steel"
+  | "electric_guitar_jazz"
   | "electric_guitar_clean"
+  | "overdriven_guitar"
+  | "distortion_guitar"
   | "acoustic_bass"
   | "electric_bass_finger"
+  | "electric_bass_pick"
+  | "slap_bass_1"
+  | "synth_bass_1"
+  | "synth_bass_2"
   | "flute"
   | "ocarina"
   | "clarinet"
   | "oboe"
   | "french_horn"
   | "trumpet"
+  | "trombone"
+  | "tuba"
+  | "brass_section"
+  | "alto_sax"
+  | "tenor_sax"
+  | "lead_1_square"
+  | "lead_2_sawtooth"
   | "choir_aahs"
   | "pad_2_warm"
+  | "pad_3_polysynth"
+  | "pad_4_choir"
   | "pad_7_halo"
   | "fx_3_crystal"
-  | "synth_bass_2"
   | "timpani"
   | "marimba"
-  | "tubular_bells";
+  | "tubular_bells"
+  | "woodblock"
+  | "melodic_tom";
 
 export interface SampleInstrumentCatalogItem {
   id: SampleInstrumentId;
@@ -570,6 +590,252 @@ export const SAMPLE_INSTRUMENT_CATALOG: SampleInstrumentCatalogItem[] = [
     gainScale: 0.85,
     auditionMidi: 67,
   },
+  // All-Genre Expanded FluidR3_GM Studio Instruments (Rock/Metal/EDM/Synthwave/Trap/Funk/Jazz/World)
+  {
+    id: "rock_organ",
+    name: "摇滚电风琴 (Hammond)",
+    englishName: "Rock Organ",
+    category: "keyboard",
+    icon: "🎹",
+    desc: "经典摇滚、布鲁斯与放克副歌推厚神器。",
+    anchors: makeMinorThirdAnchors(42, 81),
+    releaseSec: 0.35,
+    gainScale: 0.82,
+    auditionMidi: 60,
+  },
+  {
+    id: "fiddle",
+    name: "民族弓弦 / 二胡近似 (Fiddle)",
+    englishName: "Fiddle",
+    category: "eastern",
+    icon: "🎻",
+    desc: "国风二胡线条与凯尔特 6/8 舞曲主奏必备。",
+    anchors: makeMinorThirdAnchors(55, 84),
+    releaseSec: 0.35,
+    gainScale: 0.86,
+    auditionMidi: 69,
+  },
+  {
+    id: "banjo",
+    name: "乡村/民谣班卓琴",
+    englishName: "Banjo",
+    category: "eastern",
+    icon: "🪕",
+    desc: "清脆跳跃的民谣与世界音乐拨弦质感。",
+    anchors: makeMinorThirdAnchors(48, 78),
+    releaseSec: 0.35,
+    gainScale: 0.86,
+    auditionMidi: 64,
+  },
+  {
+    id: "electric_guitar_jazz",
+    name: "爵士空心电吉他",
+    englishName: "Jazz Electric Guitar",
+    category: "guitar-bass",
+    icon: "🎸",
+    desc: "圆润木质共鸣，爵士 Comping、波萨诺瓦与 Neo-Soul 核心。",
+    anchors: makeMinorThirdAnchors(45, 78),
+    releaseSec: 0.42,
+    gainScale: 0.86,
+    lowpassHz: 3400,
+    auditionMidi: 60,
+  },
+  {
+    id: "overdriven_guitar",
+    name: "过载主音电吉他",
+    englishName: "Overdriven Guitar",
+    category: "guitar-bass",
+    icon: "🎸",
+    desc: "温暖饱和失真，摇滚主音 Riff 与新古典 Solo 主角。",
+    anchors: makeMinorThirdAnchors(45, 81),
+    releaseSec: 0.38,
+    gainScale: 0.84,
+    auditionMidi: 64,
+  },
+  {
+    id: "distortion_guitar",
+    name: "重失真节奏吉他",
+    englishName: "Distortion Guitar",
+    category: "guitar-bass",
+    icon: "⚡",
+    desc: "高增益硬摇滚/重金属强力和弦（1-5-8）能量墙。",
+    anchors: makeMinorThirdAnchors(40, 76),
+    releaseSec: 0.32,
+    gainScale: 0.8,
+    lowpassHz: 4800,
+    auditionMidi: 52,
+  },
+  {
+    id: "electric_bass_pick",
+    name: "拨片摇滚贝斯",
+    englishName: "Picked Electric Bass",
+    category: "guitar-bass",
+    icon: "🎸",
+    desc: "中高频颗粒感锋利，摇滚/朋克/金属 8分与16分推进引擎。",
+    anchors: makeMinorThirdAnchors(31, 55),
+    releaseSec: 0.25,
+    gainScale: 0.92,
+    auditionMidi: 40,
+  },
+  {
+    id: "slap_bass_1",
+    name: "放克 Slap 贝斯",
+    englishName: "Slap Bass 1",
+    category: "guitar-bass",
+    icon: "🎸",
+    desc: "爆发力强、高瞬态打击感，Funk / City Pop / Disco 灵魂。",
+    anchors: makeMinorThirdAnchors(31, 58),
+    releaseSec: 0.24,
+    gainScale: 0.92,
+    auditionMidi: 43,
+  },
+  {
+    id: "synth_bass_1",
+    name: "模拟 808 / 合成贝斯",
+    englishName: "Synth Bass 1",
+    category: "guitar-bass",
+    icon: "🎛️",
+    desc: "紧实有下潜，EDM 反拍、Synthwave 16分与 Trap 808 核心。",
+    anchors: makeMinorThirdAnchors(28, 55),
+    releaseSec: 0.28,
+    gainScale: 0.94,
+    lowpassHz: 1100,
+    auditionMidi: 36,
+  },
+  {
+    id: "trombone",
+    name: "交响长号",
+    englishName: "Trombone",
+    category: "winds-brass",
+    icon: "🎺",
+    desc: "雄厚铜管中低音，好莱坞 Braam 与爵士大乐队中坚。",
+    anchors: makeMinorThirdAnchors(40, 67),
+    releaseSec: 0.4,
+    gainScale: 0.84,
+    auditionMidi: 55,
+  },
+  {
+    id: "tuba",
+    name: "交响大号",
+    englishName: "Tuba",
+    category: "winds-brass",
+    icon: "🎺",
+    desc: "极低频史诗铜管根基，电影预告片与军乐低音压阵。",
+    anchors: makeMinorThirdAnchors(28, 52),
+    releaseSec: 0.45,
+    gainScale: 0.88,
+    auditionMidi: 38,
+  },
+  {
+    id: "brass_section",
+    name: "铜管齐奏组 (Brass Section)",
+    englishName: "Brass Section",
+    category: "winds-brass",
+    icon: "🎺",
+    desc: "Funk / R&B 切分齐奏与史诗电影副歌爆点铜管组。",
+    anchors: makeMinorThirdAnchors(48, 76),
+    releaseSec: 0.36,
+    gainScale: 0.84,
+    auditionMidi: 64,
+  },
+  {
+    id: "alto_sax",
+    name: "中音萨克斯 (Alto Sax)",
+    englishName: "Alto Sax",
+    category: "winds-brass",
+    icon: "🎷",
+    desc: "清亮热情，City Pop、流行 Solo 与放克经典吹管。",
+    anchors: makeMinorThirdAnchors(54, 81),
+    releaseSec: 0.34,
+    gainScale: 0.85,
+    auditionMidi: 67,
+  },
+  {
+    id: "tenor_sax",
+    name: "次中音萨克斯 (Tenor Sax)",
+    englishName: "Tenor Sax",
+    category: "winds-brass",
+    icon: "🎷",
+    desc: "磁性质感，爵士摇摆、深夜酒馆与 Neo-Soul 独奏灵魂。",
+    anchors: makeMinorThirdAnchors(48, 76),
+    releaseSec: 0.36,
+    gainScale: 0.86,
+    auditionMidi: 62,
+  },
+  {
+    id: "lead_1_square",
+    name: "8-bit 复古方波主音",
+    englishName: "Lead 1 (Square)",
+    category: "choir-pad",
+    icon: "👾",
+    desc: "经典像素游戏与复古合成器主旋律。",
+    anchors: makeMinorThirdAnchors(48, 84),
+    releaseSec: 0.18,
+    gainScale: 0.78,
+    auditionMidi: 69,
+  },
+  {
+    id: "lead_2_sawtooth",
+    name: "复古锯齿主音 (Saw Lead)",
+    englishName: "Lead 2 (Sawtooth)",
+    category: "choir-pad",
+    icon: "🌆",
+    desc: "穿透力极强，Synthwave 80s 霓虹与 EDM Drop 主音。",
+    anchors: makeMinorThirdAnchors(48, 84),
+    releaseSec: 0.28,
+    gainScale: 0.8,
+    lowpassHz: 5200,
+    auditionMidi: 69,
+  },
+  {
+    id: "pad_3_polysynth",
+    name: "宽广 Supersaw 合成和弦",
+    englishName: "Pad 3 (Polysynth)",
+    category: "choir-pad",
+    icon: "🎧",
+    desc: "EDM / Future Bass Drop 与赛博复古宽和弦铺底。",
+    anchors: makeMinorThirdAnchors(48, 81),
+    releaseSec: 0.48,
+    gainScale: 0.76,
+    lowpassHz: 4200,
+    auditionMidi: 64,
+  },
+  {
+    id: "pad_4_choir",
+    name: "空灵人声氛围垫",
+    englishName: "Pad 4 (Choir)",
+    category: "choir-pad",
+    icon: "🌌",
+    desc: "柔和长尾人声合成垫，氛围后摇与冥想空间神器。",
+    anchors: makeMinorThirdAnchors(48, 78),
+    releaseSec: 0.8,
+    gainScale: 0.74,
+    auditionMidi: 60,
+  },
+  {
+    id: "woodblock",
+    name: "木鱼 / 梆子 (Woodblock)",
+    englishName: "Woodblock",
+    category: "percussion",
+    icon: "🪵",
+    desc: "国风戏曲点子与轻打击乐清晰节拍器。",
+    anchors: [60, 66, 72],
+    releaseSec: 0.16,
+    gainScale: 0.85,
+    auditionMidi: 66,
+  },
+  {
+    id: "melodic_tom",
+    name: "通鼓 / 凯尔特手鼓",
+    englishName: "Melodic Tom",
+    category: "percussion",
+    icon: "🥁",
+    desc: "80s Synthwave 过门通鼓与凯尔特 Bodhrán 律动。",
+    anchors: [36, 42, 48, 54],
+    releaseSec: 0.35,
+    gainScale: 0.86,
+    auditionMidi: 45,
+  },
 ];
 
 export const SAMPLE_INSTRUMENT_MAP: Record<SampleInstrumentId, SampleInstrumentCatalogItem> =
@@ -593,6 +859,10 @@ export function resolveSampleInstrument(
   role: LayerRole,
   explicitInstrumentId?: string,
 ): SampleInstrumentId | null {
+  // Explicit synth drum kits (e.g. "synth:acoustic-kit", "synth:808-kit", "synth:rock-kit", "synth:jazz-kit")
+  // bypass FluidR3_GM tonal samples and route straight to our crisp WebAudio Studio Drum Kit synthesizer.
+  if (explicitInstrumentId && explicitInstrumentId.startsWith("synth:")) return null;
+
   const explicitGm = parseGmInstrumentId(explicitInstrumentId);
   if (explicitGm) return explicitGm;
 

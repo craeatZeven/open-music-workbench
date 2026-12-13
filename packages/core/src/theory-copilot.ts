@@ -191,6 +191,24 @@ const MODE_GENRE_GUIDE: Record<MusicalMode, { plainFeeling: string; genreTechniq
       "江湖/独行氛围：低音以五度空壳托底，旋律用小三度跳进 + 偶发变音点缀情感转折。",
     ],
   },
+  "harmonic-minor": {
+    plainFeeling: "戏剧冲突强、悲壮且带古典/探戈/金属的锋利张力（升高 7 音导音 + 增二度）。",
+    genreTechniques: [
+      "重金属/探戈/Boss 战：使用 i–iv–V7–i 或 Andalusian i–bVII–bVI–V7，利用 V7 导音强化拉回主音的爆发力。",
+    ],
+  },
+  "phrygian-dominant": {
+    plainFeeling: "炽热异域、大漠史诗与弗拉门戈张力（b2 与大三度构成的增二度）。",
+    genreTechniques: [
+      "世界融合/史诗反派：主音持续低音（Pedal）上做 I ↔ bII 对峙，打击乐强调切分与留白。",
+    ],
+  },
+  "miyako-bushi": {
+    plainFeeling: "幽玄静谧、纯正日系和风与京都古社气质（1–b2–4–5–b6）。",
+    genreTechniques: [
+      "日系和风：禁用传统 V7→I 终止式，用持续低音与四五度叠置和声 + 留白「間 (ma)」营造气韵。",
+    ],
+  },
 };
 
 /**
