@@ -392,7 +392,20 @@ export function QuickStudio(props: QuickStudioProps) {
                 <div className="quick-lyric-syllables">
                   {lyricNotes.slice(lyricStart, lyricStart + 8).map((note, index) => {
                     const active = index + lyricStart === activeLyricIndex;
-                    return <span key={note.id} aria-current={active ? "true" : undefined}>{note.lyric}</span>;
+                    const section = boundsList.find((b) => note.startTick >= b.startTick && note.startTick < b.endTick);
+                    return (
+                      <button
+                        key={note.id}
+                        type="button"
+                        className="quick-lyric-syllable"
+                        aria-current={active ? "true" : undefined}
+                        title="点击从这句所在段落开始试听"
+                        disabled={!section}
+                        onClick={() => section && props.onPlaySection(section.section.id)}
+                      >
+                        {note.lyric}
+                      </button>
+                    );
                   })}
                 </div>
                 <details className="quick-vocal-export">

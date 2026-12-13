@@ -2471,14 +2471,26 @@ body {
   flex-wrap: wrap;
 }
 
-.quick-lyric-syllables span {
+.quick-lyric-syllable {
   padding: 2px 4px;
+  border: 0;
   border-radius: 4px;
+  background: transparent;
   color: #c3b9aa;
+  font: inherit;
+  cursor: pointer;
   overflow-wrap: anywhere;
 }
 
-.quick-lyric-syllables span[aria-current] {
+.quick-lyric-syllable:hover:not(:disabled) {
+  color: #ffdb93;
+}
+
+.quick-lyric-syllable:disabled {
+  cursor: default;
+}
+
+.quick-lyric-syllable[aria-current] {
   background: var(--gold-soft);
   color: #ffdb93;
   box-shadow: inset 0 -2px var(--gold);
