@@ -1,5 +1,9 @@
-import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
@@ -19,6 +23,7 @@ import {
   generateArdourSeedSession,
   generateCreditsMarkdown,
   parseOggOpusHeader,
+  prepareAutoVocalBundle,
   rewriteHardcodedPathsInArdourXml,
   type AssetsLock,
   type DrumMapTarget,
@@ -70,6 +75,14 @@ import {
   resolveSafeSubpath,
 } from "./security.js";
 import {
+  CURATED_DIRECT_SOUNDBANKS,
+  detectVocalSynthEngines,
+  downloadCuratedSoundbank,
+  resolveDefaultSoundbanksDir,
+  scanLocalSoundbanks,
+  type VocalEngine,
+} from "./soundbank-manager.js";
+import {
   computeAudioDualHashes,
   encodeStereo16BitWav,
   parseWavBuffer,
@@ -88,9 +101,24 @@ export interface WorkbenchServerOptions {
   assetLibraryDbPath?: string;
   /** Optional injectable fetch for offline Freesound OAuth2 tests */
   freesoundFetchImpl?: FetchLike;
+  soundbanksDir?: string;
+  soundbankFetchImpl?: FetchLike;
+  vocalRenderRunner?: (args: {
+    engine: VocalEngine;
+    inputPath: string;
+    outputWavPath: string;
+  }) => Promise<{ ok: boolean; message?: string }>;
 }
 
 let atomicSeq = 0;
+const execFileAsync = promisify(execFile);
+const soundbankFileTypes = new Map([
+  [".sf2", "application/octet-stream"],
+  [".sfz", "application/octet-stream"],
+  [".wav", "audio/wav"],
+  [".flac", "audio/flac"],
+  [".ogg", "audio/ogg"],
+]);
 
 async function atomicWriteFile(targetPath: string, data: string | Uint8Array): Promise<void> {
   await mkdir(path.dirname(targetPath), { recursive: true });
@@ -118,6 +146,24 @@ async function fileExists(p: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function canonicalSubpath(root: string, target: string): Promise<string> {
+  const actual = await realpath(target);
+  return resolveSafeSubpath(root, path.relative(root, actual));
+}
+
+async function isRenderedWave(filePath: string): Promise<boolean> {
+  const file = await open(filePath, "r");
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size <= 44) return false;
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    return bytesRead === 12 && header.toString("ascii", 0, 4) === "RIFF" && header.toString("ascii", 8) === "WAVE";
+  } finally {
+    await file.close();
   }
 }
 
@@ -387,6 +433,7 @@ export async function createWorkbenchServer(
   options: WorkbenchServerOptions,
 ): Promise<{ app: FastifyInstance; sessionToken: string }> {
   const sessionToken = options.sessionToken ?? generateSessionToken();
+  const soundbanksDir = path.resolve(options.soundbanksDir ?? resolveDefaultSoundbanksDir());
   await initializeSongDirectoryIfNeeded(options.songDir);
 
   const app = Fastify({ logger: false });
@@ -452,6 +499,156 @@ export async function createWorkbenchServer(
     await atomicWriteFile(ompPath, JSON.stringify(project, null, 2));
     const theory = analyzeProjectTheory(project);
     return { project, theory };
+  });
+
+  app.get("/api/vocals/engines", async () => detectVocalSynthEngines());
+
+  app.post("/api/vocals/render", async (req, reply) => {
+    const body = req.body as { project?: unknown; engine?: unknown } | undefined;
+    const requestedEngine = body?.engine;
+    if (requestedEngine !== undefined && requestedEngine !== "openutau" && requestedEngine !== "diffsinger") {
+      return reply.code(400).send({ ok: false, error: "不支持的导唱引擎。" });
+    }
+
+    let inputProject: unknown = body?.project;
+    if (inputProject === undefined) {
+      try {
+        inputProject = JSON.parse(await readFile(resolveSafeSubpath(options.songDir, "project.omp.json"), "utf-8"));
+      } catch {
+        return reply.code(400).send({ ok: false, error: "当前工程 project.omp.json 无法读取或 JSON 格式无效。" });
+      }
+    }
+    const parsed = OmpProjectSchema.safeParse(inputProject);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "导唱项目格式无效。" });
+
+    let bundle: ReturnType<typeof prepareAutoVocalBundle>;
+    try {
+      bundle = prepareAutoVocalBundle(parsed.data);
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: (err as Error).message });
+    }
+
+    let canonicalVocals: string;
+    try {
+      const songRoot = await realpath(options.songDir);
+      const exportsDir = resolveSafeSubpath(songRoot, "exports");
+      await mkdir(exportsDir, { recursive: true });
+      const canonicalExports = await canonicalSubpath(songRoot, exportsDir);
+      const vocalsDir = resolveSafeSubpath(canonicalExports, "vocals");
+      await mkdir(vocalsDir, { recursive: true });
+      canonicalVocals = await canonicalSubpath(songRoot, vocalsDir);
+    } catch (err) {
+      return reply.code(403).send({ ok: false, error: (err as Error).message || "导唱输出目录越界或不可写。" });
+    }
+    const exportId = randomUUID();
+    const ustxPath = "exports/vocals/" + exportId + ".ustx";
+    const dsPath = "exports/vocals/" + exportId + ".ds";
+    const ustxFile = resolveSafeSubpath(canonicalVocals, exportId + ".ustx");
+    const dsFile = resolveSafeSubpath(canonicalVocals, exportId + ".ds");
+    await atomicWriteFile(ustxFile, bundle.ustxText);
+    await atomicWriteFile(dsFile, bundle.dsJson);
+
+    const engines = await detectVocalSynthEngines();
+    const { boundCount, project, summary } = bundle;
+    const result = { ok: true, ustxPath, dsPath, boundCount, project, summary, engines };
+    const renderRunner = options.vocalRenderRunner;
+    const candidates: VocalEngine[] = requestedEngine
+      ? [requestedEngine]
+      : renderRunner ? ["openutau"] : ["openutau", "diffsinger"];
+
+    const tempWav = resolveSafeSubpath(canonicalVocals, "." + exportId + ".render.wav");
+    let renderMessage: string | undefined;
+    for (const engine of candidates) {
+      const executable = engines[engine].executablePath;
+      if (!renderRunner && !executable) continue;
+      const inputPath = engine === "openutau" ? ustxFile : dsFile;
+      try {
+        if (renderRunner) {
+          const rendered = await renderRunner({ engine, inputPath, outputWavPath: tempWav });
+          if (!rendered.ok) throw new Error(rendered.message ?? "导唱渲染未完成。");
+        } else if (executable) {
+          await execFileAsync(executable, ["render", inputPath, "--out", tempWav], {
+            timeout: 5 * 60 * 1000,
+            windowsHide: true,
+          });
+        }
+        if (!(await isRenderedWave(tempWav))) throw new Error("导唱引擎未生成有效的 WAV。");
+        const wavPath = "exports/vocals/" + exportId + ".wav";
+        await rename(tempWav, resolveSafeSubpath(canonicalVocals, exportId + ".wav"));
+        return { ...result, mode: "rendered", engine, wavPath };
+      } catch (err) {
+        renderMessage = (err as Error).message;
+      } finally {
+        await rm(tempWav, { force: true });
+      }
+    }
+    return { ...result, mode: "export-ready", renderMessage };
+  });
+
+  app.get("/api/soundbanks/local", async () => ({
+    ok: true,
+    soundbanksDir,
+    files: await scanLocalSoundbanks(soundbanksDir),
+    catalog: CURATED_DIRECT_SOUNDBANKS,
+  }));
+
+  app.post("/api/soundbanks/download", async (req, reply) => {
+    const id = (req.body as { id?: unknown } | undefined)?.id;
+    if (typeof id !== "string" || !CURATED_DIRECT_SOUNDBANKS.some((entry) => entry.id === id && entry.directDownloadable)) {
+      return reply.code(400).send({ ok: false, error: "指定音源不在可直接下载的目录中。" });
+    }
+    try {
+      const download = await downloadCuratedSoundbank({ id, targetDir: soundbanksDir, fetchImpl: options.soundbankFetchImpl });
+      return { ok: true, ...download };
+    } catch (err) {
+      return reply.code(502).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get<{ Querystring: { path?: string } }>("/api/soundbanks/file", async (req, reply) => {
+    const requestedPath = req.query.path;
+    if (typeof requestedPath !== "string" || !requestedPath) {
+      return reply.code(400).send({ ok: false, error: "请提供音源库内的文件路径。" });
+    }
+    const relativePath = requestedPath.replaceAll("\\", "/");
+    const forbidden = { ok: false, error: "禁止访问音源库目录之外的路径。" };
+    if (relativePath.startsWith("/") || /[:\x00-\x1f]/.test(relativePath) || relativePath.split("/").some((part) => part === "..")) {
+      return reply.code(403).send(forbidden);
+    }
+    const contentType = soundbankFileTypes.get(path.extname(relativePath).toLowerCase());
+    if (!contentType) return reply.code(403).send({ ok: false, error: "不支持的音源文件类型。" });
+
+    let filePath: string;
+    try {
+      const libraryRoot = await realpath(soundbanksDir);
+      filePath = await canonicalSubpath(libraryRoot, resolveSafeSubpath(libraryRoot, relativePath));
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") return reply.code(404).send({ ok: false, error: "音源文件不存在。" });
+      if (code && code !== "EACCES" && code !== "EPERM" && code !== "ELOOP") throw err;
+      return reply.code(403).send(forbidden);
+    }
+    if (!soundbankFileTypes.has(path.extname(filePath).toLowerCase())) {
+      return reply.code(403).send({ ok: false, error: "不支持的音源文件类型。" });
+    }
+    const notFound = { ok: false, error: "音源文件不存在。" };
+    const file = await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+      .catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "EISDIR") return null;
+        throw err;
+      });
+    if (!file) return reply.code(404).send(notFound);
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) {
+        await file.close();
+        return reply.code(404).send(notFound);
+      }
+      return reply.type(contentType).header("Content-Length", info.size).send(file.createReadStream());
+    } catch (err) {
+      await file.close();
+      throw err;
+    }
   });
 
   app.post("/api/handoff/midi", async (req) => {

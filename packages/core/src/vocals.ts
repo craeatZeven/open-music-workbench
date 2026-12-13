@@ -87,6 +87,13 @@ const ZH_LYRIC_PINYIN: Record<string, string> = {
   只: "zhi", 仍: "reng", 终: "zhong", 将: "jiang", 会: "hui", 能: "neng", 愿: "yuan", 请: "qing", 让: "rang", 把: "ba",
   向: "xiang", 往: "wang", 过: "guo", 穿: "chuan", 越: "yue", 满: "man", 尽: "jin", 寂: "ji",
   寞: "mo", 荒: "huang", 野: "ye", 庭: "ting", 院: "yuan", 古: "gu", 刹: "cha", 殿: "dian", 堂: "tang", 塔: "ta",
+  边: "bian", 并: "bing", 操: "cao", 场: "chang", 成: "cheng", 出: "chu", 闯: "chuang", 带: "dai",
+  荡: "dang", 道: "dao", 地: "di", 第: "di", 方: "fang", 跟: "gen", 滚: "gun", 航: "hang", 好: "hao",
+  虹: "hong", 话: "hua", 肩: "jian", 剑: "jian", 交: "jiao", 脚: "jiao", 借: "jie", 旧: "jiu", 句: "ju",
+  哪: "na", 霓: "ni", 启: "qi", 前: "qian", 敲: "qiao", 上: "shang", 少: "shao", 身: "shen", 盛: "sheng",
+  事: "shi", 收: "shou", 束: "shu", 思: "si", 送: "song", 抬: "tai", 烫: "tang", 头: "tou", 图: "tu",
+  下: "xia", 新: "xin", 央: "yang", 阳: "yang", 阴: "yin", 迎: "ying", 盏: "zhan", 仗: "zhang",
+  着: "zhe", 正: "zheng", 中: "zhong", 逐: "zhu",
 };
 
 const JA_YOON_DIGRAPHS: Record<string, string> = {
@@ -257,12 +264,84 @@ function splitRomajiOrPinyinPhones(syllable: string): string[] {
   return [lower];
 }
 
+function findVocalLayer(project: OmpProject, layerId?: string) {
+  return (layerId ? project.layers.find((l) => l.id === layerId) : undefined)
+    ?? project.layers.find((l) => l.role === "melody");
+}
+
 function resolveVocalLayer(project: OmpProject, layerId?: string) {
-  if (layerId) {
-    const found = project.layers.find((l) => l.id === layerId);
-    if (found) return found;
+  return findVocalLayer(project, layerId) ?? project.layers[0]!;
+}
+
+/** Centers the vocal and opens space in unmuted harmony tracks. */
+export function applyVocalMixDucking(project: OmpProject, vocalLayerId?: string): OmpProject {
+  const vocal = findVocalLayer(project, vocalLayerId);
+  if (!vocal) return project;
+
+  return {
+    ...project,
+    layers: project.layers.map((layer) => {
+      if (layer.id === vocal.id) {
+        return {
+          ...layer,
+          pan: 0,
+          gain: Math.max(1.02, layer.gain ?? 1),
+          reverbSend: 0.22,
+          eq: { hpfHz: 95, lowDb: -1, midDb: 2, highDb: 1.5 },
+        };
+      }
+      if (layer.role !== "harmony" || layer.muted) return layer;
+      const eq = layer.eq ?? { hpfHz: 0, lowDb: 0, midDb: 0, highDb: 0 };
+      return {
+        ...layer,
+        gain: (layer.gain ?? 1) * 0.88,
+        eq: { ...eq, midDb: Math.min(eq.midDb, -2.5) },
+      };
+    }),
+  };
+}
+
+/** Completes missing vocal bindings in note order, then prepares both singing-engine exports. */
+export function prepareAutoVocalBundle(
+  project: OmpProject,
+  options?: { layerId?: string; defaultLyrics?: string; useFormantGuide?: boolean },
+): { project: OmpProject; ustxText: string; dsJson: string; boundCount: number; vocalLayerId: string; summary: string } {
+  const vocal = findVocalLayer(project, options?.layerId);
+  if (!vocal) throw new Error("无法准备导唱：项目没有可用的主旋律轨");
+
+  const defaultSyllables = tokenizeLyricsText(options?.defaultLyrics ?? "");
+  const sortedNotes = vocal.notes
+    .map((note, index) => ({ note, index }))
+    .sort((a, b) => a.note.startTick - b.note.startTick || a.note.midi - b.note.midi);
+  const notes = [...vocal.notes];
+  let syllableIndex = 0;
+  for (const { note, index } of sortedNotes) {
+    const existingLyric = note.lyric?.trim();
+    const lyric = existingLyric ? note.lyric! : defaultSyllables[syllableIndex++] ?? "la";
+    const phoneme = existingLyric && note.phoneme?.trim()
+      ? note.phoneme
+      : g2pSyllable(lyric).diffSingerPhones.join(" ");
+    notes[index] = { ...note, lyric, phoneme };
   }
-  return project.layers.find((l) => l.role === "melody") ?? project.layers[0]!;
+
+  const updated = OmpProjectSchema.parse(applyVocalMixDucking({
+    ...project,
+    layers: project.layers.map((layer) => layer.id === vocal.id ? {
+      ...layer,
+      notes,
+      instrumentId: options?.useFormantGuide === false ? layer.instrumentId : "synth:vocal-formant",
+    } : layer),
+  }, vocal.id));
+  const { ustxText } = exportProjectToOpenUtauUstx(updated, { layerId: vocal.id });
+  const { dsJson } = exportProjectToDiffSingerDs(updated, { layerId: vocal.id });
+  return {
+    project: updated,
+    ustxText,
+    dsJson,
+    boundCount: notes.length,
+    vocalLayerId: vocal.id,
+    summary: `已准备 ${notes.length} 个导唱音节、伴奏闪避和 OpenUTAU / DiffSinger 工程`,
+  };
 }
 
 /**
@@ -341,7 +420,9 @@ export function bindLyricsToMelodyNotes(
 }
 
 function escapeYamlScalar(value: string): string {
-  if (/^[A-Za-z0-9_.-]+$/.test(value)) return value;
+  if (/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value) && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(value)) {
+    return value;
+  }
   return JSON.stringify(value);
 }
 

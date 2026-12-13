@@ -22,6 +22,7 @@ import {
 } from "./motif.js";
 import { MOTION_INSPIRATION_CARDS, applyRecipeToSection } from "./recipes.js";
 import { analyzeProjectTheory, isMajorFamilyMode } from "./theory.js";
+import { bindLyricsToMelodyNotes } from "./vocals.js";
 
 export type StudioSoundPalette =
   | "felt-piano"
@@ -646,6 +647,7 @@ export const LlmSectionPlanSchema = z.object({
   melodyContour: z.enum(["arch", "ascending", "descending", "floating"]).optional(),
   melodyDensity: z.enum(["sparse", "lyrical", "flowing"]).optional(),
   melodyNotes: z.array(LlmMelodyNoteSchema).max(64).optional(),
+  lyrics: z.string().optional(),
   arrangementStyle: z.enum(["quiet", "flowing", "climax", "balanced"]).optional(),
   muteDrums: z.boolean().optional(),
 });
@@ -785,6 +787,10 @@ export const LLM_MUSIC_DIRECTOR_JSON_SCHEMA = {
             type: "string",
             enum: ["quiet", "flowing", "climax", "balanced"],
           },
+          lyrics: {
+            type: "string",
+            description: "Optional singable lyrics in note order, one syllable per melody note. Separate Latin syllables with spaces and use '-' for a held syllable.",
+          },
           muteDrums: { type: "boolean" },
         },
       },
@@ -854,6 +860,7 @@ export function buildMusicDirectorCliPrompt(
     "- Use `fix-avoid-notes` when asked to fix clashing/dissonant melody notes.",
     "- Use `explain-only` when the user is only asking a music theory question without requesting score edits.",
     "- When composing or updating a section, provide tasteful chord symbols (1 per bar) AND either custom `melodyNotes` (memorable, singable melody on an 8th-note grid in C4-A5 range) or `melodyContour` + `melodyDensity`.",
+    "- For each sung section you may include `lyrics` that fit its melody, with one Hanzi or space-separated Latin syllable per note. Use '-' to extend the previous syllable.",
     "- Choose the best `recommendedPalette` (`felt-piano`, `warm-strings`, `eastern-pluck`, `scifi-ambient`, `retro-chiptune`) and `recommendedReverb` (0.15-0.75).",
     "- Write `reply` and `appliedSummary` in concise, natural Chinese (unless the user wrote in English).",
     "",
@@ -1086,6 +1093,7 @@ export function applyLlmMusicDirectorPlan(
 
   const baseBounds = getAllSectionTickBounds(project);
   const currentActive = baseBounds.find((b) => b.section.id === activeSectionId) ?? baseBounds[0]!;
+  const hasMelody = project.layers.some((layer) => layer.role === "melody");
 
   if (plan.operation === "compose-sections" && plan.sections && plan.sections.length > 0) {
     let cursorBar = 1;
@@ -1163,6 +1171,9 @@ export function applyLlmMusicDirectorPlan(
           velocity: pSec.arrangementStyle === "climax" ? 96 : pSec.arrangementStyle === "quiet" ? 72 : 84,
         });
       }
+      if (pSec.lyrics && hasMelody) {
+        updated = bindLyricsToMelodyNotes(updated, pSec.lyrics, { sectionId: secId }).project;
+      }
     });
 
     return {
@@ -1220,6 +1231,9 @@ export function applyLlmMusicDirectorPlan(
         seed: seed + 31,
         velocity: pSec.arrangementStyle === "climax" ? 96 : 80,
       });
+    }
+    if (pSec.lyrics && hasMelody) {
+      updated = bindLyricsToMelodyNotes(updated, pSec.lyrics, { sectionId: nextSecSpec.id }).project;
     }
 
     return {
@@ -1281,6 +1295,9 @@ export function applyLlmMusicDirectorPlan(
       seed: seed + 23,
       velocity: pSec.arrangementStyle === "climax" ? 96 : 84,
     });
+  }
+  if (pSec.lyrics && hasMelody) {
+    updated = bindLyricsToMelodyNotes(updated, pSec.lyrics, { sectionId: nextSecSpec.id }).project;
   }
 
   return {

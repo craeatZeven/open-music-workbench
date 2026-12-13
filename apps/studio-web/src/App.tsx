@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ALL_GENRE_MAP,
   EXTRA_TRACK_PRESETS,
   GENRE_RECIPES,
   MOTION_INSPIRATION_CARDS,
@@ -16,6 +17,7 @@ import {
   auditArrangementQuality,
   bindLyricsToMelodyNotes,
   buildMotionCardAuditionProject,
+  composeSongWithLyricsAndHook,
   computeSectionContentHash,
   createDefaultOmpProject,
   createVoicebankTermsSnapshot,
@@ -34,6 +36,7 @@ import {
   getAllSectionTickBounds,
   getModeScaleChromas,
   getPlayableScaleKeyboard,
+  learnAndComposeOriginalFromReference,
   quickComposeByGenre,
   quickComposeFromIdea,
   regenerateSingleSection,
@@ -65,6 +68,7 @@ import {
   type MotionInspirationCard,
   type MusicalMode,
   type OmpProject,
+  type ReferenceAnalysisReport,
   type ReharmonizeStyle,
   type SectionDevelopmentAction,
   type SpatialMixPresetId,
@@ -88,9 +92,10 @@ import {
 } from "./audio-engine.js";
 import { InstrumentHubModal } from "./instruments/InstrumentHubModal.js";
 import { OpenAudioSourceWall } from "./instruments/OpenAudioSourceWall.js";
+import { ReferenceDeconstructorModal } from "./instruments/ReferenceDeconstructorModal.js";
 import { QuickStudio } from "./quick/QuickStudio.js";
 import { SAMPLE_INSTRUMENT_MAP, parseGmInstrumentId } from "./sample-bank.js";
-import { getSf2PresetLabel } from "./sf2-loader.js";
+import { getSf2PresetLabel, registerSf2File } from "./sf2-loader.js";
 import { getSfzInstrumentLabel } from "./sfz-loader.js";
 import {
   isTauriDesktop,
@@ -236,6 +241,10 @@ export function App() {
   >(null);
   const [showKeyboard, setShowKeyboard] = useState<boolean>(false);
   const [instrumentHubOpen, setInstrumentHubOpen] = useState<boolean>(false);
+  const [externalSf2BankId, setExternalSf2BankId] = useState<string>();
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [vocalRenderBusy, setVocalRenderBusy] = useState(false);
+  const [vocalRenderStatus, setVocalRenderStatus] = useState<{ project: OmpProject; message: string } | null>(null);
   const [audioWaveVersion, setAudioWaveVersion] = useState<number>(0);
   const [dragOverAudio, setDragOverAudio] = useState<boolean>(false);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -396,9 +405,9 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (tab !== "compose") return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tab !== "compose" || referenceOpen || e.defaultPrevented) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.closest("input, textarea, select, button, summary")) return;
       if (e.key === " ") {
         e.preventDefault();
         if (isPlaying) stopPlayback();
@@ -419,7 +428,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tab, isPlaying, playScope, scaleKeyboard, brushVelocity, soundPalette, reverbMix, project, selectedSectionId]);
+  }, [tab, referenceOpen, isPlaying, playScope, scaleKeyboard, brushVelocity, soundPalette, reverbMix, project, selectedSectionId]);
 
   useEffect(() => {
     void (async () => {
@@ -432,6 +441,9 @@ export function App() {
       }
 
       try {
+        if (window.location.hostname.endsWith(".github.io") || window.location.protocol === "file:") {
+          throw new Error("Standalone mode");
+        }
         const sesRes = await fetch("/api/session");
         if (!sesRes.ok) throw new Error("Backend offline");
         const ses = await sesRes.json();
@@ -831,6 +843,97 @@ export function App() {
       nextRev,
       res.focusSectionId ?? res.project.sections[0]?.id,
     );
+  }
+
+  function applyQuickSong(nextProject: OmpProject, genreId: AllGenreId, seed: number, summary: string) {
+    const genre = ALL_GENRE_MAP[genreId];
+    const sectionId = nextProject.sections[0]?.id;
+    setAgentSeed(seed);
+    setLastSkippedLockedNotice(null);
+    setSectionLocks({});
+    setAutoFixedAvoidCount(0);
+    setLastPlainReason(summary);
+    setSoundPalette(genre.defaultPalette);
+    setReverbMix(genre.defaultReverb);
+    if (sectionId) setSelectedSectionId(sectionId);
+    void saveProjectToDisk(nextProject).catch(() => showToast("已保存在浏览器，本机工程同步失败。"));
+    setPlayTick(0);
+    startPlayback("full", nextProject, genre.defaultPalette, genre.defaultReverb, sectionId);
+    showToast(summary);
+  }
+
+  function handleQuickAutoSongWithLyrics(prompt: string) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    unlockWebAudio();
+    const seed = agentSeed + 1;
+    try {
+      const song = composeSongWithLyricsAndHook(project, prompt, seed, { enableVocalGuide: true });
+      setLastQuickIdea(prompt);
+      applyQuickSong(song.project, song.genre.id, seed, song.summary);
+    } catch (err) {
+      showToast(`写词导唱失败：${err instanceof Error ? err.message : "无法生成曲目。"}`);
+    }
+  }
+
+  function handleApplyReferenceOriginal(report: ReferenceAnalysisReport) {
+    if (handoff.compositionFrozen || agentBusy) return;
+    unlockWebAudio();
+    const seed = agentSeed + 1;
+    try {
+      const song = learnAndComposeOriginalFromReference(project, report, seed);
+      setLastQuickIdea("");
+      applyQuickSong(song.project, report.closestGenreId, seed, song.appliedSummary);
+      setReferenceOpen(false);
+    } catch (err) {
+      return err instanceof Error ? err.message : "无法从这首参考曲生成新曲。";
+    }
+  }
+
+  async function handleServerVocalRender(layerId: string) {
+    if (!token || vocalRenderBusy) return;
+    const vocalLayer = project.layers.find((layer) => layer.id === layerId);
+    if (!vocalLayer) return;
+    const vocalProject = {
+      ...project,
+      layers: [vocalLayer, ...project.layers.filter((layer) => layer.id !== layerId)],
+    };
+    setVocalRenderBusy(true);
+    setVocalRenderStatus({ project, message: "正在生成本机导唱文件…" });
+    try {
+      const response = await fetch("/api/vocals/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OMP-Token": token },
+        body: JSON.stringify({ project: vocalProject }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+      let syncedProject = project;
+      if (!handoff.compositionFrozen && result.project) {
+        const parsedSynced = OmpProjectSchema.safeParse(result.project);
+        if (parsedSynced.success) {
+          syncedProject = parsedSynced.data;
+          void saveProjectToDisk(syncedProject);
+        }
+      }
+      const message = result.mode === "rendered"
+        ? `导唱已渲染到 ${result.wavPath}，同时保存了 .ustx 与 .ds。`
+        : `已写入 exports/vocals/（.ustx 与 .ds）。${result.renderMessage ? " 渲染未完成：" + result.renderMessage : " 可用本机歌声引擎打开。"}`;
+      setVocalRenderStatus({ project: syncedProject, message });
+    } catch (err) {
+      setVocalRenderStatus({
+        project,
+        message: `本机导唱失败：${err instanceof Error ? err.message : "无法连接服务。"} 可直接下载导唱工程。`,
+      });
+    } finally {
+      setVocalRenderBusy(false);
+    }
+  }
+
+  async function handleLoadLocalSf2(file: File) {
+    const bank = await registerSf2File(file);
+    setExternalSf2BankId(bank.id);
+    setInstrumentHubOpen(true);
+    showToast(`📦 已载入 SF2「${bank.name}」（${bank.presets.length} 个预设）`);
   }
 
   function handleQuickRerollAll(forceIncludeLocked = false) {
@@ -1470,8 +1573,9 @@ export function App() {
     showToast(`🎤 已绑定 ${result.boundCount} 个音符歌词（UUID 保持不变）：${preview}`);
   }
 
-  function handleBrowserUstxDownload() {
+  function handleBrowserUstxDownload(layerId?: string) {
     const targetLayer =
+      project.layers.find((l) => l.id === layerId && l.role === "melody") ??
       project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
       project.layers.find((l) => l.role === "melody");
     const { ustxText, noteCount } = exportProjectToOpenUtauUstx(project, {
@@ -1483,8 +1587,9 @@ export function App() {
     showToast(`🎤 已导出 OpenUTAU 工程 ${safeId}.ustx（${noteCount} 个音符）`);
   }
 
-  function handleBrowserDsDownload() {
+  function handleBrowserDsDownload(layerId?: string) {
     const targetLayer =
+      project.layers.find((l) => l.id === layerId && l.role === "melody") ??
       project.layers.find((l) => l.id === activeLayerId && l.role === "melody") ??
       project.layers.find((l) => l.role === "melody");
     const { dsJson, noteCount } = exportProjectToDiffSingerDs(project, {
@@ -1987,10 +2092,10 @@ export function App() {
                     🎤 绑定歌词到当前段旋律（UUID 对齐 + G2P）
                   </button>
                   <div className="row">
-                    <button className="btn" style={{ flex: 1 }} onClick={handleBrowserUstxDownload}>
+                    <button className="btn" style={{ flex: 1 }} onClick={() => handleBrowserUstxDownload()}>
                       📥 OpenUTAU (.ustx)
                     </button>
-                    <button className="btn" style={{ flex: 1 }} onClick={handleBrowserDsDownload}>
+                    <button className="btn" style={{ flex: 1 }} onClick={() => handleBrowserDsDownload()}>
                       📥 DiffSinger (.ds)
                     </button>
                   </div>
@@ -2083,6 +2188,15 @@ export function App() {
           onChangeAgentEngine={(eng) => setAgentEngine(eng)}
           onRenameTitle={(title) => void saveProjectToDisk({ ...project, title })}
           onGenerateIdea={(idea) => void handleQuickGenerateIdea(idea)}
+          onAutoSongWithLyrics={handleQuickAutoSongWithLyrics}
+          onOpenReference={() => setReferenceOpen(true)}
+          onExportVocals={(format, layerId) => {
+            if (format === "ustx") handleBrowserUstxDownload(layerId);
+            else handleBrowserDsDownload(layerId);
+          }}
+          onServerVocalRender={(layerId) => void handleServerVocalRender(layerId)}
+          vocalRenderBusy={vocalRenderBusy}
+          vocalRenderStatus={vocalRenderStatus?.project === project ? vocalRenderStatus.message : null}
           onComposeGenre={(genreId) => handleQuickComposeByGenre(genreId)}
           onRerollAll={(force) => handleQuickRerollAll(force)}
           onShiftMood={(dir, force) => handleQuickShiftMood(dir, force)}
@@ -2638,7 +2752,7 @@ export function App() {
                         title="从 36+ 种内置真实乐器或外部 .sf2 文件为此音轨装配独立音源"
                         onClick={() => setInstrumentHubOpen(true)}
                       >
-                        🎻{" "}
+                        {currentLayer.instrumentId !== "synth:vocal-formant" && "🎻 "}
                         {(() => {
                           if (!currentLayer.instrumentId) return "56+乐器/SF2/SFZ";
                           if (currentLayer.instrumentId.startsWith("synth:")) {
@@ -2648,6 +2762,7 @@ export function App() {
                               "synth:808-kit": "🥁 EDM/Trap 808鼓",
                               "synth:jazz-kit": "🥁 爵士 Ride 刷子鼓",
                               "synth:lofi-kit": "🥁 Lo-Fi 复古鼓组",
+                              "synth:vocal-formant": "🎤 元音共振峰导唱",
                             };
                             return synthLabels[currentLayer.instrumentId] ?? "🥁 合成鼓组";
                           }
@@ -3581,19 +3696,31 @@ export function App() {
       )}
 
       {/* ==================== STAGE 2: TRUE SOUND & LICENSE BOM ==================== */}
-      {studioMode === "expert" && tab === "bom" && !lock && (
+      {studioMode === "expert" && tab === "bom" && !(lock && bomReport) && (
         <div className="panel">
           <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色筛选库与开源版权管家</h2>
-          <OpenAudioSourceWall onOpenInstrumentHub={() => setInstrumentHubOpen(true)} />
-          <div className="alert">
-            🌐 当前为**纯网页在线模式**：上方全部 36+ 真实乐器采样、外部 <code>.sf2</code> 音源导入与开源音源筛选导航均可直接使用。如需把谱子交给本机免费开源 DAW（Ardour + Sfizz）并自动扫描本机工程生成版权合规清单，请在本机运行 <code>pnpm dev</code>。
-          </div>
+          <OpenAudioSourceWall
+            onOpenInstrumentHub={() => setInstrumentHubOpen(true)}
+            hasBackendToken={Boolean(token)}
+            sessionToken={token}
+            onLoadLocalSf2={handleLoadLocalSf2}
+          />
+          {!token && (
+            <div className="alert">
+              🌐 纯网页模式可直接使用内置音色、导入 SF2 与完整 SFZ 音源包。扫描本机音源或联动 Ardour 时，请在本机运行 <code>pnpm dev</code>。
+            </div>
+          )}
         </div>
       )}
 
       {studioMode === "expert" && tab === "bom" && lock && bomReport && (
         <div className="panel">
-          <OpenAudioSourceWall onOpenInstrumentHub={() => setInstrumentHubOpen(true)} />
+          <OpenAudioSourceWall
+            onOpenInstrumentHub={() => setInstrumentHubOpen(true)}
+            hasBackendToken={Boolean(token)}
+            sessionToken={token}
+            onLoadLocalSf2={handleLoadLocalSf2}
+          />
           <div className="row" style={{ justifyContent: "space-between", marginTop: 6 }}>
             <div>
               <h2 style={{ fontSize: 17 }}>🛡️ 阶段 2 · 真音色制作（Ardour）与开源版权管家</h2>
@@ -4130,8 +4257,17 @@ export function App() {
       )}
 
       {/* 36+ Real Instruments & Local .sf2 SoundFont Hub */}
+      {referenceOpen && (
+        <ReferenceDeconstructorModal
+          project={project}
+          canApply={!handoff.compositionFrozen && !agentBusy}
+          onClose={() => setReferenceOpen(false)}
+          onApplyReferenceOriginal={handleApplyReferenceOriginal}
+        />
+      )}
       <InstrumentHubModal
         open={instrumentHubOpen}
+        externalSf2BankId={externalSf2BankId}
         layers={project.layers}
         initialTargetLayerId={currentLayer.id}
         onClose={() => setInstrumentHubOpen(false)}

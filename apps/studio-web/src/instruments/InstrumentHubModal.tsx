@@ -22,6 +22,7 @@ import {
 
 export interface InstrumentHubModalProps {
   open: boolean;
+  externalSf2BankId?: string;
   layers: TrackLayer[];
   initialTargetLayerId: string;
   onClose: () => void;
@@ -30,7 +31,7 @@ export interface InstrumentHubModalProps {
 }
 
 export function InstrumentHubModal(props: InstrumentHubModalProps) {
-  const { open, layers, initialTargetLayerId, onClose, onAssignInstrument, onToast } = props;
+  const { open, externalSf2BankId, layers, initialTargetLayerId, onClose, onAssignInstrument, onToast } = props;
   const [hubTab, setHubTab] = useState<"gm" | "sf2" | "sfz">("gm");
   const [targetLayerId, setTargetLayerId] = useState<string>(initialTargetLayerId);
   const [category, setCategory] = useState<InstrumentCategoryId | "all">("all");
@@ -50,6 +51,13 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
     }
   }, [open, initialTargetLayerId]);
 
+  React.useEffect(() => {
+    if (externalSf2BankId) {
+      setHubTab("sf2");
+      setSearch("");
+    }
+  }, [externalSf2BankId]);
+
   const activeTarget = layers.find((l) => l.id === targetLayerId) ?? layers[0];
 
   const filteredGm = useMemo(() => {
@@ -67,8 +75,10 @@ export function InstrumentHubModal(props: InstrumentHubModalProps) {
 
   const sf2Banks = useMemo(() => {
     void sf2Version;
-    return listLoadedSf2Banks();
-  }, [sf2Version]);
+    const banks = listLoadedSf2Banks();
+    const externalBank = banks.find((bank) => bank.id === externalSf2BankId);
+    return externalBank ? [externalBank, ...banks.filter((bank) => bank !== externalBank)] : banks;
+  }, [sf2Version, externalSf2BankId]);
 
   const sfzInstruments = useMemo(() => {
     void sfzVersion;

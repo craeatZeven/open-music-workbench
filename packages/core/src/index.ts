@@ -16,5 +16,7 @@ export * from "./agent.js";
 export * from "./quick-tweaks.js";
 export * from "./tracks.js";
 export * from "./vocals.js";
+export * from "./auto-songwriter.js";
+export * from "./reference-analyzer.js";
 export * from "./share.js";
 export * from "./opus.js";

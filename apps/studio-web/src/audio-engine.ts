@@ -1,5 +1,6 @@
 import {
   getChordPreviewMidiNotes,
+  g2pSyllable,
   type LayerRole,
   type OmpProject,
   type StudioSoundPalette,
@@ -242,6 +243,108 @@ function createMasterBus(
   return { input, directToLimiter: limiter };
 }
 
+const VOCAL_FORMANTS = {
+  a: [730, 1090, 2440],
+  e: [530, 1840, 2480],
+  i: [270, 2290, 3010],
+  o: [570, 840, 2410],
+  u: [300, 870, 2240],
+} as const;
+
+type GuideVowel = keyof typeof VOCAL_FORMANTS;
+const vocalBreathBuffers = new WeakMap<BaseAudioContext, AudioBuffer>();
+
+function extractGuideVowel(phonetics?: string): GuideVowel | undefined {
+  const normalized = phonetics?.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  const vowels = normalized?.match(/[aeiou]+/)?.[0];
+  if (!vowels) return undefined;
+  // Pinyin finals such as "iang", "ue" and "uo" begin with a glide.
+  return (vowels.match(/^[iu]([aeo])/)?.[1] ?? vowels[0]) as GuideVowel;
+}
+
+function getVocalBreathBuffer(ctx: BaseAudioContext): AudioBuffer {
+  const cached = vocalBreathBuffers.get(ctx);
+  if (cached) return cached;
+  const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.045), ctx.sampleRate);
+  const samples = buffer.getChannelData(0);
+  let seed = 2047;
+  for (let i = 0; i < samples.length; i++) {
+    seed = (seed * 16807) % 2147483647;
+    samples[i] = (seed / 2147483647) * 2 - 1;
+  }
+  vocalBreathBuffers.set(ctx, buffer);
+  return buffer;
+}
+
+function scheduleVocalFormant(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  params: { midi: number; startTime: number; durationSec: number; peak: number; lyric?: string; phoneme?: string },
+): void {
+  const { midi, startTime, durationSec, peak, lyric, phoneme } = params;
+  const lyricPhones = lyric ? g2pSyllable(lyric).diffSingerPhones.join(" ") : undefined;
+  const vowel = extractGuideVowel(phoneme) ?? extractGuideVowel(lyricPhones) ?? "a";
+  const noteEnd = startTime + durationSec;
+  const releaseEnd = noteEnd + 0.075;
+  const voice = ctx.createOscillator();
+  voice.type = "sawtooth";
+  voice.frequency.setValueAtTime(midiToFreq(midi), startTime);
+
+  const glottalFilter = ctx.createBiquadFilter();
+  glottalFilter.type = "lowpass";
+  glottalFilter.frequency.setValueAtTime(3600, startTime);
+  voice.connect(glottalFilter);
+
+  const envelope = ctx.createGain();
+  const attackEnd = startTime + Math.min(0.045, durationSec * 0.45);
+  envelope.gain.setValueAtTime(0, startTime);
+  envelope.gain.linearRampToValueAtTime(peak, attackEnd);
+  envelope.gain.linearRampToValueAtTime(peak * 0.82, noteEnd);
+  envelope.gain.linearRampToValueAtTime(0, releaseEnd);
+  envelope.connect(dest);
+
+  const bandwidths = [100, 170, 260];
+  const formantGains = [0.8, 0.46, 0.23];
+  VOCAL_FORMANTS[vowel].forEach((frequency, i) => {
+    const resonator = ctx.createBiquadFilter();
+    resonator.type = "bandpass";
+    resonator.frequency.setValueAtTime(frequency, startTime);
+    resonator.Q.setValueAtTime(frequency / bandwidths[i]!, startTime);
+    const weight = ctx.createGain();
+    weight.gain.setValueAtTime(formantGains[i]!, startTime);
+    glottalFilter.connect(resonator).connect(weight).connect(envelope);
+  });
+
+  const vibratoStart = startTime + 0.14;
+  if (noteEnd > vibratoStart) {
+    const vibrato = ctx.createOscillator();
+    vibrato.frequency.setValueAtTime(5.5, vibratoStart);
+    const depth = ctx.createGain();
+    depth.gain.setValueAtTime(0, vibratoStart);
+    depth.gain.linearRampToValueAtTime(12, Math.min(noteEnd, vibratoStart + 0.11));
+    vibrato.connect(depth).connect(voice.detune);
+    vibrato.start(vibratoStart);
+    vibrato.stop(releaseEnd);
+  }
+
+  const breath = ctx.createBufferSource();
+  breath.buffer = getVocalBreathBuffer(ctx);
+  const breathFilter = ctx.createBiquadFilter();
+  breathFilter.type = "bandpass";
+  breathFilter.frequency.setValueAtTime(1900, startTime);
+  const breathGain = ctx.createGain();
+  const breathDuration = Math.min(0.04, durationSec * 0.5);
+  const consonantOnset = /^[b-df-hj-np-tv-z]/i.test((phoneme?.trim() || lyricPhones || "").trim());
+  breathGain.gain.setValueAtTime(0, startTime);
+  breathGain.gain.linearRampToValueAtTime(peak * (consonantOnset ? 0.075 : 0.035), startTime + breathDuration * 0.2);
+  breathGain.gain.linearRampToValueAtTime(0, startTime + breathDuration);
+  breath.connect(breathFilter).connect(breathGain).connect(dest);
+  breath.start(startTime, 0, breathDuration);
+
+  voice.start(startTime);
+  voice.stop(releaseEnd);
+}
+
 function scheduleVoice(
   ctx: BaseAudioContext,
   dest: AudioNode,
@@ -253,11 +356,25 @@ function scheduleVoice(
     velocity: number;
     palette: SoundPalette;
     instrumentId?: string;
+    lyric?: string;
+    phoneme?: string;
   },
 ): void {
   const { midi, role, startTime, durationSec, velocity, palette, instrumentId } = params;
   const velNorm = Math.max(0.08, Math.min(1, velocity / 127));
   const dur = Math.max(0.09, durationSec);
+
+  if (instrumentId === "synth:vocal-formant") {
+    scheduleVocalFormant(ctx, dest, {
+      midi,
+      startTime,
+      durationSec: Math.max(0.015, durationSec),
+      peak: velNorm * 0.85,
+      lyric: params.lyric,
+      phoneme: params.phoneme,
+    });
+    return;
+  }
 
   // 0. If track is bound to a user-loaded local SoundFont 2 (.sf2) preset, render its exact sample zone!
   if (instrumentId && instrumentId.startsWith("sf2:")) {
@@ -1016,6 +1133,8 @@ function scheduleProjectPass(
         velocity: n.velocity,
         palette: layerPalette,
         instrumentId: layer.instrumentId,
+        lyric: n.lyric,
+        phoneme: n.phoneme,
       });
     }
 

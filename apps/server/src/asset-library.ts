@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { ReadableStream } from "node:stream/web";
 import { AssetsLockSchema, type LicenseCategory } from "@omp/core";
 import { sha256Hex } from "./wav-utils.js";
 
@@ -71,11 +72,16 @@ export type FetchLike = (
     method?: string;
     headers?: Record<string, string>;
     body?: string | URLSearchParams;
+    redirect?: "manual";
+    signal?: AbortSignal;
   },
 ) => Promise<{
   ok: boolean;
   status: number;
   statusText?: string;
+  url?: string;
+  headers?: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
   json: () => Promise<unknown>;
   arrayBuffer: () => Promise<ArrayBuffer>;
   text?: () => Promise<string>;

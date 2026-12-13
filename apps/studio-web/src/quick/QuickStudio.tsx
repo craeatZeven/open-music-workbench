@@ -30,9 +30,15 @@ export interface QuickStudioProps {
   cliProviders: Array<{ provider: "agy" | "claude"; label: string; installed: boolean }>;
   agentBusy: boolean;
   wavExportProgress: string | null;
+  vocalRenderBusy: boolean;
+  vocalRenderStatus: string | null;
   onChangeAgentEngine: (engine: "offline" | "agy" | "claude") => void;
   onRenameTitle: (title: string) => void;
   onGenerateIdea: (ideaText: string) => void;
+  onAutoSongWithLyrics: (prompt: string) => void;
+  onOpenReference: () => void;
+  onExportVocals: (format: "ustx" | "ds", layerId: string) => void;
+  onServerVocalRender: (layerId: string) => void;
   onComposeGenre?: (genreId: AllGenreId) => void;
   onRerollAll: (forceIncludeLocked?: boolean) => void;
   onShiftMood: (direction: "brighter" | "darker", forceIncludeLocked?: boolean) => void;
@@ -167,6 +173,22 @@ export function QuickStudio(props: QuickStudioProps) {
     [project, totalTicks],
   );
 
+  const lyricLayer = useMemo(
+    () => project.layers.find((layer) => layer.role === "melody" && layer.notes.some((note) => note.lyric?.trim())),
+    [project.layers],
+  );
+  const lyricNotes = useMemo(
+    () => (lyricLayer?.notes ?? []).filter((note) => note.lyric?.trim()).sort((a, b) => a.startTick - b.startTick),
+    [lyricLayer],
+  );
+  const activeLyricIndex = isPlaying && !lyricLayer?.muted
+    ? lyricNotes.findIndex((note) => playTick >= note.startTick && playTick < note.startTick + note.durationTicks)
+    : -1;
+  const nextLyricIndex = lyricNotes.findIndex((note) => note.startTick > playTick);
+  const lyricCenter = activeLyricIndex >= 0 ? activeLyricIndex
+    : nextLyricIndex >= 0 ? nextLyricIndex : Math.max(0, lyricNotes.length - 1);
+  const lyricStart = Math.max(0, Math.min(lyricCenter - 3, lyricNotes.length - 8));
+
   const recipeRows = useMemo(
     () =>
       buildPlainRecipeSummary(
@@ -228,6 +250,20 @@ export function QuickStudio(props: QuickStudioProps) {
             onClick={submitIdea}
           >
             {agentBusy ? "作曲中..." : "✨ 生成"}
+          </button>
+        </div>
+
+        <div className="quick-hero-tools">
+          <button
+            type="button"
+            className="btn quick-tool-action"
+            disabled={agentBusy || compositionFrozen}
+            onClick={() => props.onAutoSongWithLyrics(ideaInput.trim() || project.title)}
+          >
+            🎤 一键写词并唱出来
+          </button>
+          <button type="button" className="btn quick-tool-action" onClick={props.onOpenReference}>
+            🔍 拆解参考歌 (.mid)
           </button>
         </div>
 
@@ -348,6 +384,42 @@ export function QuickStudio(props: QuickStudioProps) {
               );
             })}
           </div>
+
+          {lyricLayer && (
+            <div className="quick-lyric-strip" aria-label="实时歌词">
+              <div className="quick-lyric-line">
+                <span className="quick-lyric-label">歌词</span>
+                <div className="quick-lyric-syllables">
+                  {lyricNotes.slice(lyricStart, lyricStart + 8).map((note, index) => {
+                    const active = index + lyricStart === activeLyricIndex;
+                    return <span key={note.id} aria-current={active ? "true" : undefined}>{note.lyric}</span>;
+                  })}
+                </div>
+                <details className="quick-vocal-export">
+                  <summary className="btn">🎤 导出 .ustx/.ds</summary>
+                  <div className="quick-vocal-export-options" onClick={(event) => {
+                    if ((event.target as HTMLElement).closest("button")) {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                    }
+                  }}>
+                    <button type="button" className="btn" onClick={() => props.onExportVocals("ustx", lyricLayer.id)}>OpenUTAU (.ustx)</button>
+                    <button type="button" className="btn" onClick={() => props.onExportVocals("ds", lyricLayer.id)}>DiffSinger (.ds)</button>
+                    {hasBackendToken && (
+                      <button
+                        type="button"
+                        className="btn btn-gold"
+                        disabled={props.vocalRenderBusy}
+                        onClick={() => props.onServerVocalRender(lyricLayer.id)}
+                      >
+                        渲染并保存到本机
+                      </button>
+                    )}
+                  </div>
+                </details>
+              </div>
+              {props.vocalRenderStatus && <p className="quick-vocal-status" role="status">{props.vocalRenderStatus}</p>}
+            </div>
+          )}
 
           <div className="quick-sections-strip">
             {boundsList.map((b, idx) => {

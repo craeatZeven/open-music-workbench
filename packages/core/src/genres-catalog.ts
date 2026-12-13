@@ -1,5 +1,6 @@
 import { Chord, Note } from "tonal";
 import { fixAvoidNotesInSection, type StudioSoundPalette } from "./agent.js";
+import { MODE_INTERVALS } from "./theory.js";
 import {
   generateMotifInSection,
   getAllSectionTickBounds,
@@ -1413,6 +1414,20 @@ function resolveChordSymbol(tonicChroma: number, deg: GenreChordDegree): string 
   return `${rootName}${deg.suffix}`;
 }
 
+function resolveModalChord(tonicChroma: number, degree: GenreChordDegree, mode: MusicalMode): string {
+  const scale = MODE_INTERVALS[mode];
+  const root = scale.reduce((nearest, semitone) =>
+    Math.abs(semitone - degree.semitone) < Math.abs(nearest - degree.semitone) ? semitone : nearest);
+  const symbol = resolveChordSymbol(tonicChroma, { ...degree, semitone: root });
+  const chord = Chord.get(symbol);
+  const fits = (offset: number) => scale.includes((root + offset) % 12);
+  if (chord.notes.every((note) => scale.includes(((Note.chroma(note) ?? 0) - tonicChroma + 12) % 12))) {
+    return symbol;
+  }
+  const suffix = fits(7) && fits(4) ? "" : fits(7) && fits(3) ? "m" : fits(6) && fits(3) ? "dim" : fits(7) ? "5" : "";
+  return resolveChordSymbol(tonicChroma, { ...degree, semitone: root, suffix });
+}
+
 function getChordRootAndMidis(symbol: string, octave = 4): { rootName: string; rootMidi: number; chordMidis: number[] } {
   const parsed = Chord.get(symbol);
   const rootName = parsed.tonic || symbol.match(/^[A-G][b#]?/)?.[0] || "C";
@@ -1432,9 +1447,9 @@ function buildSectionDrumNotes(
   secStartTick: number,
   barTicks: number,
   ppq: number,
+  groove = genre.drumGroove,
 ): NoteEvent[] {
   if (!sec.activeRoles.includes("drums")) return [];
-  const groove = genre.drumGroove;
   const stepTicks = Math.round(barTicks / groove.grid);
   const notes: NoteEvent[] = [];
   const energyScale = 0.72 + sec.energy * 0.28;
@@ -1490,7 +1505,7 @@ function buildSectionDrumNotes(
         notes.push({
           id: `dr-${secId}-${b}-ride-${q}`,
           midi: 51,
-          startTick: barStart + q * ppq,
+          startTick: barStart + Math.round(q * barTicks / 4),
           durationTicks: Math.round(ppq * 0.5),
           velocity: Math.round((q % 2 === 0 ? 84 : 68) * energyScale),
         });
@@ -1956,6 +1971,8 @@ export interface ComposeByGenreResult {
   summary: string;
 }
 
+type GenreCompositionSection = GenreSectionBlueprint & { timeSignature?: SectionSpec["timeSignature"] };
+
 /**
  * Generates a complete, multi-section, industry-authentic OmpProject for ANY of the 16 genres.
  * Pure & deterministic: never mutates `baseProject`.
@@ -1964,19 +1981,27 @@ export function composeFullSongByGenre(
   baseProject: OmpProject,
   genreId: AllGenreId,
   seed = 17,
-  options?: { title?: string; tonic?: string; bpm?: number },
+  options?: {
+    title?: string;
+    tonic?: string;
+    bpm?: number;
+    mode?: MusicalMode;
+    form?: readonly GenreCompositionSection[];
+    drumGroove?: GenreDrumGroove;
+  },
 ): ComposeByGenreResult {
   const genre = ALL_GENRE_MAP[genreId] ?? ALL_GENRE_BLUEPRINTS[0]!;
   const ppq = baseProject.ppq;
   const tonic = options?.tonic ?? genre.defaultTonic;
+  const mode = options?.mode ?? genre.defaultMode;
   const tonicChroma = Note.chroma(tonic) ?? 0;
   const bpm = options?.bpm ?? genre.defaultBpm;
+  const form: readonly GenreCompositionSection[] = options?.form?.length ? options.form : genre.form;
 
   // 1. Build multi-section song structure (Intro -> Verse -> Pre/Build -> Chorus/Drop -> Bridge -> Outro)
   const sections: SectionSpec[] = [];
   let barCursor = 1;
-  for (let i = 0; i < genre.form.length; i += 1) {
-    const f = genre.form[i]!;
+  for (const [i, f] of form.entries()) {
     sections.push({
       id: `sec-${genre.id}-${i + 1}`,
       name: f.name,
@@ -1984,8 +2009,8 @@ export function composeFullSongByGenre(
       startBar: barCursor,
       barCount: f.bars,
       keyTonic: tonic,
-      keyMode: genre.defaultMode,
-      timeSignature: genre.timeSignature,
+      keyMode: mode,
+      timeSignature: f.timeSignature ?? genre.timeSignature,
     });
     barCursor += f.bars;
   }
@@ -1999,7 +2024,7 @@ export function composeFullSongByGenre(
   let tickCursor = 0;
   for (let i = 0; i < sections.length; i += 1) {
     const secSpec = sections[i]!;
-    const formSpec = genre.form[i]!;
+    const formSpec = form[i]!;
     const beatsPerBar = secSpec.timeSignature[0] * (4 / secSpec.timeSignature[1]);
     const barTicks = Math.round(ppq * beatsPerBar);
     const prog = genre.progressions[formSpec.progressionVariant] ?? genre.progressions.main;
@@ -2007,7 +2032,9 @@ export function composeFullSongByGenre(
 
     for (let b = 0; b < secSpec.barCount; b += 1) {
       const deg = prog[b % prog.length]!;
-      const symbol = resolveChordSymbol(tonicChroma, deg);
+      const symbol = mode === genre.defaultMode
+        ? resolveChordSymbol(tonicChroma, deg)
+        : resolveModalChord(tonicChroma, deg, mode);
       barSymbols.push(symbol);
       allChords.push({
         id: `ch-${secSpec.id}-${b + 1}`,
@@ -2019,13 +2046,24 @@ export function composeFullSongByGenre(
     }
 
     allDrums.push(
-      ...buildSectionDrumNotes(genre, formSpec, secSpec.id, tickCursor, barTicks, ppq),
+      ...buildSectionDrumNotes(genre, formSpec, secSpec.id, tickCursor, barTicks, ppq, options?.drumGroove),
     );
+    // The bass and comping patterns use the genre's meter. Fit them to the target bar.
+    const templateBarTicks = Math.round(ppq * genre.timeSignature[0] * 4 / genre.timeSignature[1]);
+    const fitMeter = (notes: NoteEvent[]) => {
+      if (templateBarTicks === barTicks) return notes;
+      const ratio = barTicks / templateBarTicks;
+      return notes.map((note) => ({
+        ...note,
+        startTick: tickCursor + Math.round((note.startTick - tickCursor) * ratio),
+        durationTicks: Math.max(1, Math.round(note.durationTicks * ratio)),
+      }));
+    };
     allBass.push(
-      ...buildSectionBassNotes(genre, formSpec, secSpec.id, tickCursor, barTicks, ppq, barSymbols),
+      ...fitMeter(buildSectionBassNotes(genre, formSpec, secSpec.id, tickCursor, templateBarTicks, ppq, barSymbols)),
     );
     allHarmony.push(
-      ...buildSectionHarmonyNotes(genre, formSpec, secSpec.id, tickCursor, barTicks, ppq, barSymbols),
+      ...fitMeter(buildSectionHarmonyNotes(genre, formSpec, secSpec.id, tickCursor, templateBarTicks, ppq, barSymbols)),
     );
 
     tickCursor += secSpec.barCount * barTicks;
@@ -2039,7 +2077,7 @@ export function composeFullSongByGenre(
     drums: { id: "layer-drums", ch: 10, color: "#fb7185" },
   };
 
-  const hasAnyDrums = genre.form.some((s) => s.activeRoles.includes("drums"));
+  const hasAnyDrums = form.some((s) => s.activeRoles.includes("drums"));
   const layers: TrackLayer[] = (["melody", "harmony", "bass", "drums"] as const).map((role) => {
     const mix = genre.trackMix[role];
     const def = roleDefaults[role];
@@ -2084,8 +2122,7 @@ export function composeFullSongByGenre(
   let autoFixedAvoidCount = 0;
   const boundsList = getAllSectionTickBounds(working);
 
-  for (let i = 0; i < genre.form.length; i += 1) {
-    const formSpec = genre.form[i]!;
+  for (const [i, formSpec] of form.entries()) {
     const secSpec = sections[i]!;
     if (!formSpec.activeRoles.includes("melody")) continue;
 
@@ -2131,6 +2168,6 @@ export function composeFullSongByGenre(
     genre,
     autoFixedAvoidCount,
     lowIntervalViolations: lowViolations,
-    summary: `已按「${genre.name}」行业编曲法则生成 ${sections.length} 段完整曲式（${bpm} BPM · ${tonic} ${genre.defaultMode}）`,
+    summary: `已按「${genre.name}」行业编曲法则生成 ${sections.length} 段完整曲式（${bpm} BPM · ${tonic} ${mode}）`,
   };
 }
