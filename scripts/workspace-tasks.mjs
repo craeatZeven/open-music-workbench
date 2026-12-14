@@ -22,14 +22,16 @@ if (mode === "typecheck") {
   runNode(tscBin, ["-p", "packages/showcase-builder/tsconfig.json", "--emitDeclarationOnly"]);
   runNode(tscBin, ["-p", "apps/server/tsconfig.json", "--noEmit"]);
   runNode(tscBin, ["-p", "apps/studio-web/tsconfig.json", "--noEmit"]);
-  console.log("[typecheck] All 4 workspace packages passed strict TypeScript check.");
+  runNode(tscBin, ["-p", "apps/daw-mcp/tsconfig.json", "--noEmit"]);
+  console.log("[typecheck] All 5 workspace packages passed strict TypeScript check.");
 } else if (mode === "build") {
   runNode(tscBin, ["-p", "packages/core/tsconfig.json"]);
   runNode(tscBin, ["-p", "packages/showcase-builder/tsconfig.json"]);
   runNode(tscBin, ["-p", "apps/server/tsconfig.json"]);
   runNode(tscBin, ["-p", "apps/studio-web/tsconfig.json", "--noEmit"]);
+  runNode(tscBin, ["-p", "apps/daw-mcp/tsconfig.json"]);
   runNode(viteBin, ["build", "apps/studio-web"]);
-  console.log("[build] All workspace packages and studio-web production bundle built.");
+  console.log("[build] All 5 workspace packages and studio-web production bundle built.");
 } else {
   console.error(`Unknown task mode: ${mode}`);
   process.exit(1);

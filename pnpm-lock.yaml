@@ -21,6 +21,15 @@ importers:
         specifier: ^3.0.5
         version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)(yaml@2.9.1)
 
+  apps/daw-mcp:
+    dependencies:
+      '@omp/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+
   apps/desktop: {}
 
   apps/server:

@@ -1,0 +1,19 @@
+{
+  "name": "@omp/daw-mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "omp-daw-mcp": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js",
+    "install:reaper": "node reaper-bridge/install-reaper-bridge.mjs"
+  },
+  "dependencies": {
+    "@omp/core": "workspace:*",
+    "zod": "^3.24.2"
+  }
+}

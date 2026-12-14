@@ -5,10 +5,9 @@ import { OmpProjectSchema, type ChordEvent, type MusicalMode, type NoteEvent, ty
 import { analyzeMelodyNote, getModeScaleChromas } from "./theory.js";
 import { bindLyricsToMelodyNotes, exportProjectToDiffSingerDs, exportProjectToOpenUtauUstx, prepareAutoVocalBundle } from "./vocals.js";
 
-export interface AutoSongwriterOptions {
-  title?: string;
-  tonic?: string;
-  bpm?: number;
+export interface AutoSongwriterOptions extends NonNullable<Parameters<typeof composeFullSongByGenre>[3]> {
+  genreId?: AllGenreId;
+  lyrics?: string;
   enableVocalGuide?: boolean;
 }
 
@@ -286,7 +285,7 @@ export function composeSongWithLyricsAndHook(
   seed = 17,
   options?: AutoSongwriterOptions,
 ): AutoSongResult {
-  const genreId = matchGenreFromPrompt(prompt)?.id ?? "pop-modern";
+  const genreId = options?.genreId ?? matchGenreFromPrompt(prompt)?.id ?? "pop-modern";
   const arranged = composeFullSongByGenre(baseProject, genreId, seed, options);
   let project = arranged.project;
   const leadId = project.layers.find((layer) => layer.role === "melody")!.id;
@@ -329,7 +328,7 @@ export function composeSongWithLyricsAndHook(
     });
   }
 
-  const lyrics = lyricsBySection.map((plan) => plan.lyrics).join(" ");
+  const lyrics = options?.lyrics ?? lyricsBySection.map((plan) => plan.lyrics).join(" ");
   const { project: withLyrics, boundCount: boundSyllableCount } = bindLyricsToMelodyNotes(project, lyrics, { layerId: leadId });
   project = withLyrics;
   let ustxText: string;

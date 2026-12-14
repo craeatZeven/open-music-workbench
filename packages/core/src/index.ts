@@ -20,3 +20,5 @@ export * from "./auto-songwriter.js";
 export * from "./reference-analyzer.js";
 export * from "./share.js";
 export * from "./opus.js";
+export * from "./reaper-rpp.js";
+export * from "./musicxml.js";
