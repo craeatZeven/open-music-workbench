@@ -1,0 +1,358 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  generateOrchestralExpressionForLayer,
+  getAllSectionTickBounds,
+  parseReaperBridgeStateToProject,
+  reharmonizeSectionForMelody,
+  type OmpProject,
+  type ReaperBridgeProjectSnapshot,
+  type ReaperBridgeTrackSnapshot,
+  type ReharmonizeStyle,
+} from "@omp/core";
+
+export function resolveDefaultReaperBridgeDir(): string {
+  if (process.env.OMP_REAPER_BRIDGE_DIR) return path.resolve(process.env.OMP_REAPER_BRIDGE_DIR);
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local");
+    const publicDir = process.env.PUBLIC;
+    const base = /^[\x20-\x7e]+$/.test(local) || !publicDir || !/^[\x20-\x7e]+$/.test(publicDir)
+      ? local : publicDir;
+    return path.resolve(base, "OpenMusicWorkbench", "reaper-bridge");
+  }
+  return path.resolve(homedir(), ".local", "share", "open-music-workbench", "reaper-bridge");
+}
+
+type BridgeErrorCode = "REAPER_OFFLINE" | "REAPER_CONFLICT" | "SECTION_NOT_FOUND";
+
+export class ReaperBridgeError extends Error {
+  constructor(
+    readonly code: BridgeErrorCode,
+    message: string,
+    readonly details?: { reaperModified?: boolean },
+  ) {
+    super(message);
+  }
+}
+
+export type BridgeTrack = ReaperBridgeTrackSnapshot & {
+  trackGuid?: string;
+  audioOnly?: boolean;
+  roleExplicit?: boolean;
+};
+
+export type BridgeSnapshot = Omit<ReaperBridgeProjectSnapshot, "tracks"> & {
+  projectToken: string;
+  tracks: readonly BridgeTrack[];
+};
+
+interface ReaperStatus {
+  bridgeDir: string;
+  connected: boolean;
+  trackCount?: number;
+}
+
+function isTransient(error: unknown) {
+  return ["EBUSY", "EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+async function retryFile<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= 3 || !isTransient(error)) throw error;
+      await delay(15 * (attempt + 1));
+    }
+  }
+}
+
+export class WorkbenchReaperClient {
+  readonly bridgeDir: string;
+
+  constructor(private readonly options: { bridgeDir?: string; heartbeatMs?: number; makeId?: () => string } = {}) {
+    this.bridgeDir = options.bridgeDir ? path.resolve(options.bridgeDir) : resolveDefaultReaperBridgeDir();
+  }
+
+  async getStatus(): Promise<ReaperStatus> {
+    const statusFile = path.join(this.bridgeDir, "status.json");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const raw = await retryFile(() => readFile(statusFile, "utf8"));
+        const status = JSON.parse(raw);
+        const ageMs = Date.now() - status.timestampMs;
+        return {
+          ...status, ageMs, bridgeDir: this.bridgeDir,
+          connected: status.alive === true && typeof status.timestampMs === "number"
+            && Number.isFinite(ageMs) && ageMs >= -1000 && ageMs <= (this.options.heartbeatMs ?? 5000),
+        };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt === 0 && (code === "ENOENT" || isTransient(error))) {
+          await delay(25);
+          continue;
+        }
+        return { connected: false, bridgeDir: this.bridgeDir };
+      }
+    }
+    return { connected: false, bridgeDir: this.bridgeDir };
+  }
+
+  async sendCommand<T = unknown>(command: string, params: object = {}, timeoutMs = 8000): Promise<T> {
+    const id = (this.options.makeId ?? randomUUID)();
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) throw new Error("Invalid IPC request ID");
+
+    const requests = path.join(this.bridgeDir, "requests");
+    const responses = path.join(this.bridgeDir, "responses");
+    await Promise.all([requests, responses].map((dir) => retryFile(() => mkdir(dir, { recursive: true }))));
+    const temporary = path.join(requests, id + ".tmp");
+    const request = path.join(requests, id + ".json");
+    const response = path.join(responses, id + ".json");
+    const expiresAtMs = Date.now() + Math.max(timeoutMs, 1000) + 2000;
+
+    const reservation = await retryFile(() => open(temporary, "wx"));
+    let published = false;
+    try {
+      try {
+        await reservation.writeFile(JSON.stringify({ id, command, params, expiresAtMs }));
+      } finally {
+        await reservation.close();
+      }
+      await retryFile(() => rename(temporary, request));
+      published = true;
+      const deadline = Date.now() + timeoutMs;
+      do {
+        let contents: string | undefined;
+        try {
+          contents = await retryFile(() => readFile(response, "utf8"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !isTransient(error)) throw error;
+        }
+        if (contents !== undefined) {
+          const result = JSON.parse(contents);
+          if (result.ok !== true) {
+            const message = String(result.error ?? "Reaper command failed");
+            if (/Active Reaper project changed before sync|Target track disappeared before sync/.test(message)) {
+              throw new ReaperBridgeError("REAPER_CONFLICT", message);
+            }
+            throw new Error(message);
+          }
+          return result.data as T;
+        }
+        await delay(Math.min(25, Math.max(0, deadline - Date.now())));
+      } while (Date.now() < deadline);
+      throw new Error("Reaper command timed out: " + command);
+    } finally {
+      const files = published ? [request, response] : [temporary];
+      await Promise.allSettled(files.map((file) => retryFile(() => rm(file, { force: true }))));
+    }
+  }
+}
+
+type ReaperClient = Pick<WorkbenchReaperClient, "getStatus" | "sendCommand">;
+
+async function requireOnline(client: ReaperClient) {
+  const status = await client.getStatus();
+  if (!status.connected) throw new ReaperBridgeError("REAPER_OFFLINE", "Reaper bridge is offline");
+  return status;
+}
+
+export async function sendOnlineReaperCommand(client: ReaperClient, command: string, params: object) {
+  await requireOnline(client);
+  return client.sendCommand(command, params);
+}
+
+export function computeMelodySignature(project: OmpProject): string {
+  return JSON.stringify(project.layers.filter(({ role }) => role === "melody").map(({ id, notes }) => ({
+    id,
+    notes: notes.map(({ startTick, durationTicks, midi, velocity, lyric }) =>
+      JSON.stringify([startTick, durationTicks, midi, velocity, lyric])).sort(),
+  })).sort((a, b) => a.id.localeCompare(b.id)));
+}
+
+function computeTrackNotesSignature(track?: BridgeTrack): string {
+  if (!track) return "";
+  return JSON.stringify(
+    track.notes.map(({ startTick, durationTicks, midi, velocity, lyric }) =>
+      [startTick, durationTicks, midi, velocity, lyric ?? ""].join(":"),
+    ).sort(),
+  );
+}
+
+export async function pushProjectToReaper(
+  client: ReaperClient,
+  project: OmpProject,
+  options: { mode?: "append" | "overwrite" } = {},
+) {
+  const status = await requireOnline(client);
+  const bounds = getAllSectionTickBounds(project);
+  const fullLayout = {
+    title: project.title,
+    bpm: project.bpm,
+    timeSignature: project.sections[0]?.timeSignature,
+    meters: bounds.map(({ section, startTick }) => ({ startTick, timeSignature: section.timeSignature })),
+    markers: bounds.map(({ section, startTick, endTick }) => ({
+      name: section.name, kind: section.kind, startTick, endTick,
+    })),
+  };
+
+  let resolvedMode: "initial" | "append" | "overwrite";
+  let appendTracks: boolean;
+  let expectedProject: string | undefined;
+  let layout: Record<string, unknown> = {};
+
+  if (options.mode === "overwrite") {
+    resolvedMode = "overwrite";
+    appendTracks = false;
+    layout = fullLayout;
+  } else if ((status.trackCount ?? 0) === 0) {
+    // Verify live emptiness against the real project snapshot so a stale heartbeat never alters a nonempty project.
+    const live = await client.sendCommand<BridgeSnapshot>("read_midi");
+    appendTracks = true;
+    expectedProject = live.projectToken;
+    if (live.tracks.length === 0) {
+      resolvedMode = "initial";
+      layout = fullLayout;
+    } else {
+      resolvedMode = "append";
+    }
+  } else {
+    resolvedMode = "append";
+    appendTracks = true;
+  }
+
+  const tracks = project.layers.map((layer) => ({
+    ...layer,
+    ccEvents: generateOrchestralExpressionForLayer(layer, project.ppq).ccEvents,
+  }));
+  const sync = await client.sendCommand("sync_tracks", {
+    ...layout,
+    tracks,
+    appendTracks,
+    ...(expectedProject ? { expectedProject } : {}),
+    preserveExistingFx: true,
+    endTick: bounds.at(-1)?.endTick,
+  });
+  return { mode: resolvedMode, sync };
+}
+
+export async function pullProjectFromReaper(
+  client: ReaperClient,
+  options: { baseProject?: OmpProject } = {},
+) {
+  await requireOnline(client);
+  const snapshot = await client.sendCommand<BridgeSnapshot>("read_midi");
+  const parsed = parseReaperBridgeStateToProject(snapshot, options.baseProject);
+  const project: OmpProject = options.baseProject
+    ? {
+        ...parsed,
+        // Keep the stable workbench project ID instead of overwriting it with the .rpp basename or "reaper-project".
+        id: options.baseProject.id,
+        ...(options.baseProject.audioTracks ? { audioTracks: options.baseProject.audioTracks } : {}),
+      }
+    : parsed;
+  const capturedTracks = new Map(snapshot.tracks.map((track, index) => [project.layers[index]!.id, track]));
+  const { id, title, bpm, sections, chords, layers } = project;
+  const summary = {
+    id, title, bpm, sections, chords, trackCount: layers.length,
+    noteCount: layers.reduce((total, layer) => total + layer.notes.length, 0),
+    lyricCount: layers.reduce((total, layer) => total + layer.notes.filter((note) => note.lyric).length, 0),
+  };
+  return { project, snapshot, capturedTracks, summary };
+}
+
+export async function reharmonizeReaperProjectLocked(
+  client: ReaperClient,
+  options: { sectionId?: string; style?: ReharmonizeStyle; baseProject?: OmpProject } = {},
+) {
+  const source = await pullProjectFromReaper(client, { baseProject: options.baseProject });
+  const { snapshot, capturedTracks } = source;
+  const signature = computeMelodySignature(source.project);
+  const sections = options.sectionId === undefined ? source.project.sections
+    : source.project.sections.filter(({ id }) => id === options.sectionId);
+  if (!sections.length) throw new ReaperBridgeError("SECTION_NOT_FOUND", "Section not found");
+
+  const style = options.style ?? "bright-pop";
+  let project = source.project;
+  let avoidBefore = 0;
+  let avoidAfter = 0;
+  const chordsSummary: string[] = [];
+  for (const section of sections) {
+    const result = reharmonizeSectionForMelody(project, section.id, style);
+    project = result.project;
+    avoidBefore += result.avoidBefore;
+    avoidAfter += result.avoidAfter;
+    chordsSummary.push(...result.chordsSummary);
+  }
+
+  const sectionBounds = getAllSectionTickBounds(project);
+  const singleRange = options.sectionId !== undefined
+    ? sectionBounds.find(({ section }) => section.id === options.sectionId)
+    : undefined;
+  const replaceRange = singleRange ? { startTick: singleRange.startTick, endTick: singleRange.endTick } : undefined;
+
+  function verifyMelody(live: typeof source, message: string, reaperModified = false) {
+    if (!snapshot.projectToken || live.snapshot.projectToken !== snapshot.projectToken
+      || computeMelodySignature(live.project) !== signature) {
+      throw new ReaperBridgeError("REAPER_CONFLICT", message, reaperModified ? { reaperModified: true } : undefined);
+    }
+  }
+
+  verifyMelody({ ...source, project }, "Locked melody changed during reharmonization");
+  const latest = await pullProjectFromReaper(client, { baseProject: options.baseProject });
+  verifyMelody(latest, "Live project or melody changed before sync");
+
+  const onlyRoles = ["bass", "harmony"];
+  const skippedUntagged: string[] = [];
+  const protectedIds = new Set<string>();
+  const tracks = project.layers.filter((layer) => onlyRoles.includes(layer.role)).flatMap((layer) => {
+    const prior = capturedTracks.get(layer.id);
+    const current = latest.capturedTracks.get(layer.id);
+    if ((prior && prior.roleExplicit !== true) || (current && current.roleExplicit !== true)) {
+      protectedIds.add(layer.id);
+      skippedUntagged.push((current ?? prior)?.name || layer.id);
+      return [];
+    }
+    if (prior?.audioOnly || current?.audioOnly) {
+      protectedIds.add(layer.id);
+      return [];
+    }
+    if (
+      prior?.trackGuid !== current?.trackGuid
+      || prior?.role !== current?.role
+      || computeTrackNotesSignature(prior) !== computeTrackNotesSignature(current)
+    ) {
+      throw new ReaperBridgeError("REAPER_CONFLICT", "Live accompaniment tracks changed before sync");
+    }
+    const raw = new Map(current?.notes.map((note) => [note.id, note]));
+    return [{
+      ...layer,
+      notes: layer.notes.map((note) => ({ ...note, channel: raw.get(note.id)?.channel })),
+      trackGuid: current?.trackGuid,
+      ...(replaceRange ? { replaceRange } : {}),
+      ccEvents: current?.ccEvents ?? generateOrchestralExpressionForLayer(layer, project.ppq).ccEvents,
+    }];
+  });
+  const originalLayers = new Map(source.project.layers.map((layer) => [layer.id, layer]));
+  project = {
+    ...project,
+    layers: project.layers.map((layer) => protectedIds.has(layer.id) ? originalLayers.get(layer.id)! : layer),
+  };
+  const reaperSynced = tracks.length > 0;
+  const sync = reaperSynced ? await client.sendCommand("sync_tracks", {
+    tracks, onlyRoles, exactTracks: true, expectedProject: snapshot.projectToken, preserveExistingFx: true,
+    endTick: sectionBounds.at(-1)?.endTick,
+  }) : { trackIds: [] };
+  verifyMelody(
+    await pullProjectFromReaper(client, { baseProject: options.baseProject }),
+    "Live project or melody changed while syncing",
+    reaperSynced,
+  );
+  return {
+    project, style, sectionIds: sections.map(({ id }) => id), avoidBefore, avoidAfter,
+    chordsSummary, melodyPreserved: true as const, skippedUntagged, sync, reaperSynced,
+  };
+}

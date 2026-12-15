@@ -4,10 +4,11 @@ import { constants } from "node:fs";
 import { copyFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import YAML from "yaml";
+import { z } from "zod";
 import {
   AssetsLockSchema,
   HandoffStateSchema,
@@ -19,9 +20,11 @@ import {
   evaluateBomAndBadges,
   explainProjectMusicTheoryPlain,
   exportProjectToMidi,
+  exportProjectToMusicXml,
   exportToDawProject,
   generateArdourSeedSession,
   generateCreditsMarkdown,
+  generateReaperRppFromProject,
   parseOggOpusHeader,
   prepareAutoVocalBundle,
   rewriteHardcodedPathsInArdourXml,
@@ -90,7 +93,18 @@ import {
   synthesizeDemoReleaseFromProject,
 } from "./wav-utils.js";
 
+import {
+  ReaperBridgeError,
+  WorkbenchReaperClient,
+  pullProjectFromReaper,
+  pushProjectToReaper,
+  reharmonizeReaperProjectLocked,
+  sendOnlineReaperCommand,
+} from "./reaper-bridge.js";
+
 export interface WorkbenchServerOptions {
+  reaperBridgeDir?: string;
+  reaperHeartbeatMs?: number;
   workspaceRoot: string;
   songDir: string;
   albumRootDir?: string;
@@ -108,6 +122,36 @@ export interface WorkbenchServerOptions {
     inputPath: string;
     outputWavPath: string;
   }) => Promise<{ ok: boolean; message?: string }>;
+}
+
+const barNumber = z.number().int().min(1).max(100000);
+const transportBody = z.object({
+  action: z.enum(["play", "stop", "pause", "goto_bar", "loop_bars"]),
+  bar: barNumber.optional(),
+  startBar: barNumber.optional(),
+  endBar: barNumber.optional(),
+}).strict().refine(({ action, bar, startBar, endBar }) => {
+  if (action === "goto_bar") return bar !== undefined;
+  if (action === "loop_bars") return startBar !== undefined && endBar !== undefined && startBar <= endBar;
+  return true;
+}, "goto_bar requires bar and loop_bars requires an ordered startBar and endBar");
+
+function parseRouteBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
+  const result = schema.safeParse(body);
+  if (!result.success) {
+    throw Object.assign(new Error(result.error.message), { statusCode: 400 });
+  }
+  return result.data;
+}
+
+function sendReaperError(error: Error, reply: FastifyReply, fallbackEndpoint?: string) {
+  if (!(error instanceof ReaperBridgeError)) return reply.send(error);
+  return reply.code(error.code === "SECTION_NOT_FOUND" ? 400 : 409).send({
+    error: error.code,
+    message: error.message,
+    ...(error.details ?? {}),
+    ...(error.code === "REAPER_OFFLINE" && fallbackEndpoint ? { fallbackEndpoint } : {}),
+  });
 }
 
 let atomicSeq = 0;
@@ -438,6 +482,16 @@ export async function createWorkbenchServer(
 
   const app = Fastify({ logger: false });
 
+  // Serialize live integration with the local writes that can change the composition or its freeze state.
+  let songMutation: Promise<unknown> = Promise.resolve();
+  function serializeSongMutation<T>(handler: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) {
+    return (req: FastifyRequest, reply: FastifyReply) => {
+      const running = songMutation.then(() => handler(req, reply));
+      songMutation = running.catch(() => undefined);
+      return running;
+    };
+  }
+
   await app.register(cors, {
     origin: [/^http:\/\/127\.0\.0\.1(:\d+)?$/, /^http:\/\/localhost(:\d+)?$/],
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -493,13 +547,13 @@ export async function createWorkbenchServer(
     return { project, handoff, theory };
   });
 
-  app.put("/api/project", async (req) => {
+  app.put("/api/project", serializeSongMutation(async (req) => {
     const project = OmpProjectSchema.parse(req.body);
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     await atomicWriteFile(ompPath, JSON.stringify(project, null, 2));
     const theory = analyzeProjectTheory(project);
     return { project, theory };
-  });
+  }));
 
   app.get("/api/vocals/engines", async () => detectVocalSynthEngines());
 
@@ -651,7 +705,168 @@ export async function createWorkbenchServer(
     }
   });
 
-  app.post("/api/handoff/midi", async (req) => {
+  const reaper = new WorkbenchReaperClient({
+    bridgeDir: options.reaperBridgeDir,
+    heartbeatMs: options.reaperHeartbeatMs,
+  });
+  const songRoot = await realpath(options.songDir);
+  const projectFile = resolveSafeSubpath(songRoot, "project.omp.json");
+  const handoffFile = resolveSafeSubpath(songRoot, "handoff.json");
+  const readSongProject = async () => OmpProjectSchema.parse(JSON.parse(
+    await readFile(await canonicalSubpath(songRoot, projectFile), "utf8"),
+  ));
+  const readSongHandoff = async () => HandoffStateSchema.parse(JSON.parse(
+    await readFile(await canonicalSubpath(songRoot, handoffFile), "utf8"),
+  ));
+  const saveSongProject = (project: OmpProject) => atomicWriteFile(projectFile, JSON.stringify(project, null, 2));
+
+  async function writeHandoffExport(project: OmpProject, extension: "rpp" | "musicxml", contents: string) {
+    const handoff = await readSongHandoff();
+    const revDir = `v${handoff.latestRevision + 1}`;
+    let directory = songRoot;
+    for (const name of ["handoff", revDir]) {
+      const next = resolveSafeSubpath(directory, name);
+      try {
+        await mkdir(next);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      directory = await canonicalSubpath(songRoot, next);
+    }
+    const stem = project.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120) || "project";
+    const safeStem = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem) ? `_${stem}` : stem;
+    const basename = `${safeStem}.${extension}`;
+    await atomicWriteFile(resolveSafeSubpath(directory, basename), contents);
+    return { relativePath: `handoff/${revDir}/${basename}`, sizeBytes: Buffer.byteLength(contents) };
+  }
+
+  app.post("/api/handoff/reaper-rpp", serializeSongMutation(async (req) => {
+    const body = parseRouteBody(z.object({
+      includeExpressionCc: z.boolean().optional(),
+      project: OmpProjectSchema.optional(),
+    }).strict(), req.body === undefined ? {} : req.body);
+    const project = body.project ?? await readSongProject();
+    const { rppText, ...stats } = generateReaperRppFromProject(project, {
+      includeExpressionCc: body.includeExpressionCc ?? true,
+    });
+    const { relativePath, sizeBytes } = await writeHandoffExport(project, "rpp", rppText);
+    return { ok: true, rppRelativePath: relativePath, sizeBytes, ...stats };
+  }));
+
+  app.post("/api/handoff/musicxml", serializeSongMutation(async (req, reply) => {
+    const body = parseRouteBody(z.object({
+      layerId: z.string().min(1).optional(),
+      project: OmpProjectSchema.optional(),
+    }).strict(), req.body === undefined ? {} : req.body);
+    const project = body.project ?? await readSongProject();
+    let targetLayerId = body.layerId;
+    if (targetLayerId !== undefined) {
+      const target = project.layers.find(({ id }) => id === targetLayerId);
+      if (!target || target.role === "drums") {
+        return reply.code(400).send({ error: "NO_PITCHED_LAYER", message: "指定的轨道不存在或为鼓组轨，无法导出乐谱。" });
+      }
+    } else {
+      const melodies = project.layers.filter(({ role }) => role === "melody");
+      const pitched = project.layers.filter(({ role }) => role !== "drums");
+      targetLayerId = melodies.find((l) => l.notes.some((n) => Boolean(n.lyric)))?.id
+        ?? melodies[0]?.id
+        ?? pitched.find((l) => l.notes.length > 0)?.id
+        ?? pitched[0]?.id;
+      if (!targetLayerId) {
+        return reply.code(400).send({ error: "NO_PITCHED_LAYER", message: "当前工程没有可导出乐谱的音高轨（仅有鼓组）。" });
+      }
+    }
+    const { musicXml, ...stats } = exportProjectToMusicXml(project, { layerId: targetLayerId });
+    const { relativePath, sizeBytes } = await writeHandoffExport(project, "musicxml", musicXml);
+    return { ok: true, musicXmlRelativePath: relativePath, sizeBytes, ...stats };
+  }));
+
+  app.get("/api/daw/reaper/status", async () => ({
+    ...await reaper.getStatus(),
+    installCommand: "pnpm --filter @omp/daw-mcp install:reaper",
+  }));
+
+  app.post("/api/daw/reaper/push", {
+    errorHandler: (error, _req, reply) => sendReaperError(error, reply, "/api/handoff/reaper-rpp"),
+  }, serializeSongMutation(async (req) => {
+    const body = parseRouteBody(z.object({
+      mode: z.enum(["append", "overwrite"]).optional(),
+      project: OmpProjectSchema.optional(),
+    }).strict(), req.body === undefined ? {} : req.body);
+    const project = body.project ?? await readSongProject();
+    return { ok: true, ...await pushProjectToReaper(reaper, project, { mode: body.mode }) };
+  }));
+
+  app.post("/api/daw/reaper/pull", {
+    errorHandler: (error, _req, reply) => sendReaperError(error, reply),
+  }, serializeSongMutation(async (req, reply) => {
+    const body = parseRouteBody(z.object({
+      applyToProject: z.boolean().optional(),
+      unfreeze: z.boolean().optional(),
+    }).strict(), req.body === undefined ? {} : req.body);
+    let handoff = await readSongHandoff();
+    const applied = body.applyToProject !== false;
+    if (applied && handoff.compositionFrozen && !body.unfreeze) {
+      return reply.code(409).send({
+        error: "COMPOSITION_FROZEN",
+        message: "作曲域当前处于冻结状态，确认需要拉回覆盖请先解冻或传 unfreeze: true。",
+      });
+    }
+    const baseProject = await readSongProject();
+    const { project, snapshot, summary } = await pullProjectFromReaper(reaper, { baseProject });
+    if (applied) {
+      const previousHandoff = handoff;
+      if (body.unfreeze) {
+        handoff = { ...handoff, compositionFrozen: false, currentStage: "composition" };
+        await atomicWriteFile(handoffFile, JSON.stringify(handoff, null, 2));
+      }
+      try {
+        await saveSongProject(project);
+      } catch (error) {
+        if (body.unfreeze) await atomicWriteFile(handoffFile, JSON.stringify(previousHandoff, null, 2));
+        throw error;
+      }
+    }
+    return { ok: true, applied, project, handoff, summary, liveTrackCount: snapshot.tracks.length };
+  }));
+
+  app.post("/api/daw/reaper/reharmonize", {
+    errorHandler: (error, _req, reply) => sendReaperError(error, reply),
+  }, serializeSongMutation(async (req, reply) => {
+    const body = parseRouteBody(z.object({
+      sectionId: z.string().min(1).optional(),
+      style: z.enum(["bright-pop", "cinematic-epic", "emotional-minor", "jazz-lofi", "pentatonic-east"]).optional(),
+      applyToProject: z.boolean().optional(),
+    }).strict(), req.body === undefined ? {} : req.body);
+    const handoff = await readSongHandoff();
+    const wantsApply = body.applyToProject !== false;
+    if (wantsApply && handoff.compositionFrozen) {
+      return reply.code(409).send({
+        error: "COMPOSITION_FROZEN",
+        message: "作曲域当前处于冻结状态：为避免 REAPER 与本地工程分叉，请先解冻或显式传 applyToProject: false。",
+      });
+    }
+    const baseProject = await readSongProject();
+    const result = await reharmonizeReaperProjectLocked(reaper, {
+      sectionId: body.sectionId,
+      style: body.style,
+      baseProject,
+    });
+    const appliedToProject = wantsApply && !handoff.compositionFrozen;
+    if (appliedToProject) await saveSongProject(result.project);
+    const applyReason = !wantsApply ? "APPLY_DISABLED" : undefined;
+    return { ok: true, ...result, appliedToProject, applyReason };
+  }));
+
+  app.post("/api/daw/reaper/transport", {
+    errorHandler: (error, _req, reply) => sendReaperError(error, reply),
+  }, async (req) => {
+    const body = parseRouteBody(transportBody, req.body);
+    const transport = await sendOnlineReaperCommand(reaper, "transport", body);
+    return { ok: true, transport };
+  });
+
+  app.post("/api/handoff/midi", serializeSongMutation(async (req) => {
     const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
@@ -694,18 +909,18 @@ export async function createWorkbenchServer(
       drumMapTarget,
       noteCount: noteUuidMap.length,
     };
-  });
+  }));
 
-  app.post("/api/handoff/unfreeze-branch", async () => {
+  app.post("/api/handoff/unfreeze-branch", serializeSongMutation(async () => {
     const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
     const handoff = HandoffStateSchema.parse(JSON.parse(await readFile(handoffPath, "utf-8")));
     handoff.compositionFrozen = false;
     handoff.currentStage = "composition";
     await atomicWriteFile(handoffPath, JSON.stringify(handoff, null, 2));
     return { handoff };
-  });
+  }));
 
-  app.post("/api/handoff/ardour-seed", async (req, reply) => {
+  app.post("/api/handoff/ardour-seed", serializeSongMutation(async (req, reply) => {
     const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const project = OmpProjectSchema.parse(JSON.parse(await readFile(ompPath, "utf-8")));
@@ -751,9 +966,9 @@ export async function createWorkbenchServer(
       sessionRelativePath: `daw/ardour-session/${seed.sessionFileRelativePath}`,
       fileCount: seed.files.length,
     };
-  });
+  }));
 
-  app.post("/api/handoff/dawproject", async (req) => {
+  app.post("/api/handoff/dawproject", serializeSongMutation(async (req) => {
     const body = (req.body as { drumMapTarget?: DrumMapTarget } | undefined) ?? {};
     const ompPath = resolveSafeSubpath(options.songDir, "project.omp.json");
     const handoffPath = resolveSafeSubpath(options.songDir, "handoff.json");
@@ -771,7 +986,7 @@ export async function createWorkbenchServer(
       eligibleBadgeCeiling: bundle.eligibleBadgeCeiling,
       sizeBytes: bundle.dawProjectBytes.byteLength,
     };
-  });
+  }));
 
   let lastManualCollectSha256: string | undefined;
 

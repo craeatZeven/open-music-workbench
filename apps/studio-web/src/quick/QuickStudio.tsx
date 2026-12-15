@@ -62,6 +62,13 @@ export interface QuickStudioProps {
   onDesktopPrepareWav?: () => void;
   onDesktopDragPreparedWav?: () => void;
   onDesktopOpenHandoffDir?: () => void;
+  /** Phase 7A：REAPER 桥接在线时才显示「⚡ 推入 REAPER」，未装 REAPER 的用户零噪音。 */
+  reaperConnected?: boolean;
+  reaperBusy?: boolean;
+  onExportReaperRpp?: () => void;
+  onExportMusicXml?: () => void;
+  onPushReaper?: () => void;
+  onRefreshReaper?: () => void;
   onOpenExpertMode: (focusSectionId?: string) => void;
 }
 
@@ -595,7 +602,13 @@ export function QuickStudio(props: QuickStudioProps) {
             </button>
             <button
               className={`btn quick-ghost-btn ${showAdvancedDrawer ? "active" : ""}`}
-              onClick={() => setShowAdvancedDrawer((v) => !v)}
+              onClick={() => {
+                setShowAdvancedDrawer((v) => {
+                  const next = !v;
+                  if (next) props.onRefreshReaper?.();
+                  return next;
+                });
+              }}
             >
               🎛 {showAdvancedDrawer ? "收起微调" : "展开微调"}
               {externalAudioCount > 0 ? ` (${activeLayerCount}+${externalAudioCount})` : ""}
@@ -674,6 +687,30 @@ export function QuickStudio(props: QuickStudioProps) {
                 >
                   🔁 导出无缝循环版 (.wav)
                 </button>
+                <button
+                  className="btn"
+                  title="导出 REAPER 工程（含管弦表情 CC），双击即可在 REAPER 打开"
+                  onClick={() => props.onExportReaperRpp?.()}
+                >
+                  🎛️ REAPER (.rpp)
+                </button>
+                <button
+                  className="btn"
+                  title="导出带歌词的乐谱，可用 MuseScore 等软件打开"
+                  onClick={() => props.onExportMusicXml?.()}
+                >
+                  🎼 带歌词乐谱 (.musicxml)
+                </button>
+                {props.reaperConnected === true && (
+                  <button
+                    className="btn btn-gold quick-reaper-push"
+                    disabled={Boolean(props.reaperBusy)}
+                    title="安全追加：把当前曲目推入已连接的 REAPER，不覆盖原有轨道与 BPM"
+                    onClick={() => props.onPushReaper?.()}
+                  >
+                    ⚡ 推入 REAPER
+                  </button>
+                )}
                 {props.isDesktopMode && (
                   <>
                     {props.preparedWavReady ? (
