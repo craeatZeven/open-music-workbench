@@ -348,6 +348,15 @@ it("dry runs and installs the startup hook idempotently", async () => {
   expect((await installReaperBridge({ reaperDir })).startupChanged).toBe(false);
   expect(await readFile(first.startup, "utf8")).toBe(startup);
   expect(await readFile(first.bridge, "utf8")).toContain("r.defer(loop)");
+
+  if (process.platform === "win32") {
+    const asciiDir = await mkdtemp(path.join(process.env.PUBLIC ?? "C:\\Windows\\Temp", "omp-ascii-mirror-"));
+    cleanups.push(() => rm(asciiDir, { recursive: true, force: true }));
+    const mirrored = await installReaperBridge({ reaperDir, asciiMirrorDir: asciiDir });
+    expect(mirrored.asciiMirror).toBe(path.join(asciiDir, "omp_reaper_bridge.lua"));
+    expect(await readFile(mirrored.asciiMirror, "utf8")).toContain("r.defer(loop)");
+    expect(await readFile(mirrored.startup, "utf8")).toContain(mirrored.asciiMirror.replaceAll("\\", "/"));
+  }
 });
 
 it("rejects filesystem escapes, invalid IPC ids and clears timed-out requests", async () => {
