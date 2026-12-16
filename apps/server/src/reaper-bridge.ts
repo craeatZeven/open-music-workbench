@@ -258,7 +258,10 @@ export async function pullProjectFromReaper(
         ...(options.baseProject.audioTracks ? { audioTracks: options.baseProject.audioTracks } : {}),
       }
     : parsed;
-  const capturedTracks = new Map(snapshot.tracks.map((track, index) => [project.layers[index]!.id, track]));
+  const musicalTracks = snapshot.tracks.filter(
+    (track) => !((track.role as string | undefined) === "fx-bus" && track.notes.length === 0),
+  );
+  const capturedTracks = new Map(musicalTracks.map((track, index) => [project.layers[index]!.id, track]));
   const { id, title, bpm, sections, chords, layers } = project;
   const summary = {
     id, title, bpm, sections, chords, trackCount: layers.length,

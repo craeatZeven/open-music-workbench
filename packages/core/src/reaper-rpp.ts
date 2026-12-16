@@ -198,7 +198,8 @@ export function generateReaperRppFromProject(
 const ROLE_CHANNELS: Record<LayerRole, number> = { drums: 10, bass: 2, harmony: 3, melody: 1 };
 
 function trackRole(track: ReaperBridgeTrackSnapshot, channel?: number): LayerRole {
-  if (track.role) return track.role;
+  const parsed = LayerRoleSchema.safeParse(track.role);
+  if (parsed.success) return parsed.data;
   if (channel === 10 || /drum|perc|鼓/i.test(track.name)) return "drums";
   if (/bass|贝斯|808|cello|contrabass/i.test(track.name)) return "bass";
   if (/melody|vocal|lead|主旋律|人声/i.test(track.name)) return "melody";
@@ -223,14 +224,20 @@ function uniqueId(ids: Set<string>, requested: string): string {
   return id;
 }
 
+function isUtilityFxBus(track: ReaperBridgeTrackSnapshot): boolean {
+  return (track.role as string | undefined) === "fx-bus" && track.notes.length === 0;
+}
+
 function snapshotLayers(snapshot: ReaperBridgeProjectSnapshot, baseProject?: OmpProject): TrackLayer[] {
   const ids = new Set<string>();
   const noteIds = new Set<string>();
   const baseLayers = new Map(baseProject?.layers.map((layer) => [layer.id, layer]));
-  const layers = snapshot.tracks.map((track, index): TrackLayer => {
+  const layers = snapshot.tracks.filter((track) => !isUtilityFxBus(track)).map((track, index): TrackLayer => {
     const id = uniqueId(ids, track.id?.trim() || `reaper-track-${index + 1}`);
     const base = baseLayers.get(id);
-    const channel = track.midiChannel ?? track.channel ?? track.notes.find((note) => note.channel !== undefined)?.channel;
+    const rawChannel = track.midiChannel ?? track.channel ?? track.notes.find((note) => note.channel !== undefined)?.channel;
+    const channel = typeof rawChannel === "number" && Number.isInteger(rawChannel) && rawChannel >= 1 && rawChannel <= 16
+      ? rawChannel : undefined;
     const role = trackRole(track, channel);
     const gain = track.gain ?? track.volume ?? base?.gain;
     const pan = track.pan ?? base?.pan;

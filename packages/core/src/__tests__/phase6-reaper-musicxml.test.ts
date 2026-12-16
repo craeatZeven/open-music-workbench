@@ -228,4 +228,18 @@ describe("Phase 6 core DAW interoperability", () => {
     expect(result.musicXml).toContain("<backup><duration>2880</duration></backup>");
     expectMeasureLengths(result.musicXml, [2880, 2400, 2400, 2400]);
   });
+
+  it("ignores utility fx-bus tracks and sanitizes unexpected role/channel fields from REAPER snapshots", () => {
+    const project = parseReaperBridgeStateToProject({
+      bpm: 116,
+      tracks: [
+        { id: "m1", name: "Lead", role: "melody", midiChannel: 1, notes: [{ midi: 64, startTick: 0, durationTicks: 960, velocity: 90 }] },
+        { id: "bus-1", name: "OMP Reverb", role: "fx-bus" as unknown as "harmony", notes: [] },
+        { id: "bad-role", name: "Custom Bass", role: "weird-ext" as unknown as "bass", midiChannel: 99, notes: [{ midi: 40, startTick: 0, durationTicks: 960, velocity: 85 }] },
+      ],
+    });
+    expect(project.layers.some((l) => l.id === "bus-1")).toBe(false);
+    const customBass = project.layers.find((l) => l.id === "bad-role");
+    expect(customBass).toMatchObject({ role: "bass", midiChannel: 2 });
+  });
 });

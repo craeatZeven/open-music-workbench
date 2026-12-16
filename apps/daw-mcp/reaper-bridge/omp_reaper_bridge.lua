@@ -363,17 +363,22 @@ local function read_midi()
     table.sort(ccs, function(a, b) return a.tick < b.tick end)
     local raw_id = track_string(track, "P_EXT:OMP_ID")
     local role = track_string(track, "P_EXT:OMP_ROLE")
-    local track_guid = r.GetTrackGUID(track)
-    local effective_id = (raw_id ~= "" and not seen_ids[raw_id]) and raw_id or track_guid
-    seen_ids[effective_id] = true
-    tracks[#tracks + 1] = { id = effective_id,
-      trackGuid = track_guid, audioOnly = has_audio and not has_midi,
-      role = role ~= "" and role or nil, roleExplicit = role ~= "",
-      name = track_string(track, "P_NAME"),
-      gain = info(track, "D_VOL"), pan = info(track, "D_PAN"),
-      muted = info(track, "B_MUTE") ~= 0, solo = info(track, "I_SOLO") ~= 0,
-      midiChannel = tonumber(track_string(track, "P_EXT:OMP_CHANNEL")),
-      notes = notes, ccEvents = ccs }
+    if role == "fx-bus" and not has_midi then
+      -- Skip utility FX return buses (e.g. OMP Reverb) so they are never treated as MIDI composition layers.
+    else
+      local valid_role = role == "drums" or role == "bass" or role == "harmony" or role == "melody"
+      local track_guid = r.GetTrackGUID(track)
+      local effective_id = (raw_id ~= "" and not seen_ids[raw_id]) and raw_id or track_guid
+      seen_ids[effective_id] = true
+      tracks[#tracks + 1] = { id = effective_id,
+        trackGuid = track_guid, audioOnly = has_audio and not has_midi,
+        role = valid_role and role or nil, roleExplicit = valid_role,
+        name = track_string(track, "P_NAME"),
+        gain = info(track, "D_VOL"), pan = info(track, "D_PAN"),
+        muted = info(track, "B_MUTE") ~= 0, solo = info(track, "I_SOLO") ~= 0,
+        midiChannel = tonumber(track_string(track, "P_EXT:OMP_CHANNEL")),
+        notes = notes, ccEvents = ccs }
+    end
   end
   local base_id = filename and filename ~= "" and filename:match("([^/\\]+)$") or nil
   return { projectToken = tostring(project), id = base_id, title = title ~= "" and title or state.projectName,

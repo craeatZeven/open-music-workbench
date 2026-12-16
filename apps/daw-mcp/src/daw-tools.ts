@@ -113,7 +113,10 @@ export function createDawTools(options: DawToolOptions = {}) {
     const snapshot = await onlineCommand<BridgeSnapshot>("read_midi");
     const project = parseReaperBridgeStateToProject(snapshot);
     const capturedTracks = new Map<string, BridgeTrack>();
-    snapshot.tracks.forEach((track, idx) => {
+    const musicalTracks = snapshot.tracks.filter(
+      (track) => !((track.role as string | undefined) === "fx-bus" && track.notes.length === 0),
+    );
+    musicalTracks.forEach((track, idx) => {
       const layer = project.layers[idx];
       if (layer) capturedTracks.set(layer.id, track);
     });
