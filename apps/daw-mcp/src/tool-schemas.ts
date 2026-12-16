@@ -36,7 +36,7 @@ export const schemas = {
     flavor: z.enum(["auto", "ivm6", "iv", "bVI", "bVII", "IV", "I"]).optional(),
   }).strict(),
   daw_reharmonize_locked_melody: z.object({
-    sectionId: name.optional(),
+    sectionId: name.optional(), sectionIds: z.array(name).min(1).max(32).optional(),
     style: z.enum(["bright-pop", "cinematic-epic", "emotional-minor", "jazz-lofi", "pentatonic-east"]).optional(),
   }).strict(),
   daw_audit_and_fix: z.object({ autoFix: z.boolean().optional() }).strict(),
@@ -59,6 +59,17 @@ export const schemas = {
     bar: bar.optional(), startBar: bar.optional(), endBar: bar.optional(),
   }).strict(),
   daw_export_bundle: z.object({ projectPath: file.optional(), outputDir: file.optional() }).strict(),
+  daw_apply_genre_fx_chain: z.object({
+    genre: z.enum(ALL_GENRE_BLUEPRINTS.map(({ id }) => id) as [AllGenreId, ...AllGenreId[]]),
+    roles: z.array(LayerRoleSchema).min(1).max(4).optional(),
+    skipExisting: z.boolean().optional(), includeReverbBus: z.boolean().optional(),
+  }).strict(),
+  daw_render_and_qc: z.object({
+    outputDir: file.optional(), fileName: name.optional(),
+    bounds: z.enum(["project", "time_selection", "bars"]).optional(),
+    startBar: bar.optional(), endBar: bar.optional(),
+    sampleRate: z.union([z.literal(44100), z.literal(48000)]).optional(),
+  }).strict(),
 };
 
 type JsonSchema = Record<string, unknown>;
@@ -72,6 +83,7 @@ export function jsonSchema(schema: z.ZodTypeAny): JsonSchema {
   }
   if (schema instanceof z.ZodEnum) return { type: "string", enum: schema.options };
   if (schema instanceof z.ZodBoolean) return { type: "boolean" };
+  if (schema instanceof z.ZodLiteral) return { type: typeof schema.value, const: schema.value };
   if (schema instanceof z.ZodUnion) return { anyOf: schema.options.map(jsonSchema) };
   if (schema instanceof z.ZodArray) {
     const result: JsonSchema = { type: "array", items: jsonSchema(schema.element) };

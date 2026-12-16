@@ -37,6 +37,7 @@ import {
   getModeScaleChromas,
   getPlayableScaleKeyboard,
   learnAndComposeOriginalFromReference,
+  planGenreFxChain,
   quickComposeByGenre,
   quickComposeFromIdea,
   regenerateSingleSection,
@@ -99,10 +100,16 @@ import {
   buildBrowserMusicXmlExport,
   buildBrowserRppExport,
   formatReaperStatusBadge,
+  formatAudioDuration,
   getReaperStyleLabel,
+  inferDefaultGenreId,
+  isValidFxChainResponse,
+  isValidRenderPreviewResponse,
   pickMusicXmlLayerId,
   type ReaperBridgeStatus,
+  type ReaperFxChainResult,
   type ReaperReharmonizeFeedback,
+  type ReaperRenderPreviewResult,
 } from "./reaper-bridge-helpers.js";
 import { SAMPLE_INSTRUMENT_MAP, parseGmInstrumentId } from "./sample-bank.js";
 import { getSf2PresetLabel, registerSf2File } from "./sf2-loader.js";
@@ -313,6 +320,12 @@ export function App() {
   const [reaperBusy, setReaperBusy] = useState<ReaperBusyAction | null>(null);
   const [reaperReharmResult, setReaperReharmResult] = useState<ReaperReharmonizeFeedback | null>(null);
   const [reaperPullFrozenPrompt, setReaperPullFrozenPrompt] = useState<boolean>(false);
+  const [reaperFxChainResult, setReaperFxChainResult] = useState<ReaperFxChainResult | null>(null);
+  const [reaperRenderPreview, setReaperRenderPreview] = useState<ReaperRenderPreviewResult | null>(null);
+  const [reaperProjectEpoch, setReaperProjectEpoch] = useState<number>(0);
+  const reaperProjectEpochRef = useRef<number>(0);
+  const reaperActionSeqRef = useRef<number>(0);
+  const reaperActionOwnerRef = useRef<number | null>(null);
   const reaperActionLockRef = useRef<ReaperBusyAction | null>(null);
   const reaperStatusSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
@@ -1585,14 +1598,27 @@ export function App() {
     };
   }, []);
 
-  function beginReaperAction(action: ReaperBusyAction): boolean {
-    if (reaperActionLockRef.current !== null) return false;
-    reaperActionLockRef.current = action;
-    setReaperBusy(action);
-    return true;
+  function resetReaperContextForProjectSwap() {
+    reaperProjectEpochRef.current += 1;
+    setReaperProjectEpoch(reaperProjectEpochRef.current);
+    setReaperFxChainResult(null);
+    setReaperRenderPreview(null);
+    setReaperReharmResult(null);
+    setReaperPullFrozenPrompt(false);
   }
 
-  function endReaperAction() {
+  function beginReaperAction(action: ReaperBusyAction): { owner: number; epoch: number } | null {
+    if (reaperActionLockRef.current !== null) return null;
+    const owner = ++reaperActionSeqRef.current;
+    reaperActionOwnerRef.current = owner;
+    reaperActionLockRef.current = action;
+    setReaperBusy(action);
+    return { owner, epoch: reaperProjectEpochRef.current };
+  }
+
+  function endReaperAction(owner: number) {
+    if (reaperActionOwnerRef.current !== owner) return;
+    reaperActionOwnerRef.current = null;
     reaperActionLockRef.current = null;
     if (mountedRef.current) setReaperBusy(null);
   }
@@ -1638,6 +1664,10 @@ export function App() {
       showToast(`🧊 作曲区已冻结：${data.message || "请先解冻后再执行操作"}`);
       return;
     }
+    if (data.error === "REAPER_RENDER_BUSY") {
+      showToast("⏳ REAPER 正在渲染另一份音频，请稍候完成后再试");
+      return;
+    }
     if (data.error === "REAPER_CONFLICT") {
       showToast(
         data.reaperModified
@@ -1671,10 +1701,13 @@ export function App() {
   }
 
   async function handleReaperTransport(action: "play" | "stop" | "goto_bar") {
-    if (!token || !beginReaperAction("transport")) return;
+    if (!token) return;
+    const ticket = beginReaperAction("transport");
+    if (!ticket) return;
     try {
       const body = action === "goto_bar" ? { action, bar: 1 } : { action };
       const { res, data } = await reaperPost("/api/daw/reaper/transport", body);
+      if (!mountedRef.current) return;
       if (res.ok) {
         showToast(
           action === "play" ? "▶ REAPER 开始播放" : action === "stop" ? "⏹ REAPER 已停止" : "⏮ REAPER 已回到第 1 小节",
@@ -1684,17 +1717,20 @@ export function App() {
         reportReaperFailure(data, "走带控制");
       }
     } catch (err) {
-      showToast(`⚠️ 走带控制失败：${(err as Error).message}`);
+      if (mountedRef.current) showToast(`⚠️ 走带控制失败：${(err as Error).message}`);
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
     }
   }
 
   async function handleReaperPush(mode: "append" | "overwrite") {
-    if (!token || !beginReaperAction("push")) return;
+    if (!token) return;
+    const ticket = beginReaperAction("push");
+    if (!ticket) return;
     try {
       // 把前端当前最新曲目一并带上，未保存的微调也会立即进入 REAPER。
       const { res, data } = await reaperPost("/api/daw/reaper/push", { mode, project: projectRef.current });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
       if (res.ok) {
         const appliedMode = data.mode as "initial" | "append" | "overwrite" | undefined;
         showToast(
@@ -1709,19 +1745,24 @@ export function App() {
         reportReaperFailure(data, "推入");
       }
     } catch (err) {
-      showToast(`⚠️ 推入 REAPER 失败：${(err as Error).message}`);
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 推入 REAPER 失败：${(err as Error).message}`);
+      }
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
     }
   }
 
   async function handleReaperPull(unfreeze: boolean) {
-    if (!token || !beginReaperAction("pull")) return;
+    if (!token) return;
+    const ticket = beginReaperAction("pull");
+    if (!ticket) return;
     try {
       const { res, data } = await reaperPost(
         "/api/daw/reaper/pull",
         unfreeze ? { applyToProject: true, unfreeze: true } : { applyToProject: true },
       );
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
       if (res.status === 409 && data.error === "COMPOSITION_FROZEN") {
         // 绝不静默覆盖：交给面板内联确认条，由用户明确点「解冻并拉回精修」。
         setReaperPullFrozenPrompt(true);
@@ -1736,6 +1777,7 @@ export function App() {
       if (data.applied && data.project) {
         pushUndoSnapshot(projectRef.current);
         applyServerProjectLocally(data.project as OmpProject, data.handoff as HandoffState | undefined);
+        resetReaperContextForProjectSwap();
         const summary = (data.summary ?? {}) as Record<string, any>;
         showToast(
           `📥 已拉回《${summary.title ?? (data.project as OmpProject).title}》：${summary.trackCount ?? "?"} 轨 · ${summary.noteCount ?? "?"} 音符 · ${summary.lyricCount ?? 0} 句歌词（工作台工程可 ↩️ 撤销）`,
@@ -1744,19 +1786,26 @@ export function App() {
         showToast("ℹ️ 已读取 REAPER 内容，但未应用到当前曲目");
       }
     } catch (err) {
-      showToast(`⚠️ 从 REAPER 拉回失败：${(err as Error).message}`);
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 从 REAPER 拉回失败：${(err as Error).message}`);
+      }
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
     }
   }
 
-  async function handleReaperReharmonize(style: ReharmonizeStyle) {
-    if (!token || !beginReaperAction("reharmonize")) return;
+  async function handleReaperReharmonize(style: ReharmonizeStyle, sectionIds?: string[]) {
+    if (!token) return;
+    const ticket = beginReaperAction("reharmonize");
+    if (!ticket) return;
+    const partialCount = sectionIds?.length ?? 0;
     try {
       const { res, data } = await reaperPost("/api/daw/reaper/reharmonize", {
         style,
         applyToProject: true,
+        ...(sectionIds && sectionIds.length > 0 ? { sectionIds } : {}),
       });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
       if (!res.ok) {
         reportReaperFailure(data, "锁旋律重配和声");
         return;
@@ -1781,14 +1830,104 @@ export function App() {
       });
       showToast(
         appliedToProject
-          ? `✨ 已按「${getReaperStyleLabel(resultStyle)}」重配和声并回推 REAPER，旋律与歌词未改（工作台可 ↩️ 撤销，REAPER 内可 Ctrl+Z）`
+          ? `✨ 已按「${getReaperStyleLabel(resultStyle)}」重配${partialCount > 0 ? `选中 ${partialCount} 段` : "和声"}并回推 REAPER，旋律与歌词未改（工作台可 ↩️ 撤销，REAPER 内可 Ctrl+Z）`
           : `✨ 已回推 REAPER；本地曲目保持原样`,
       );
       void refreshReaperStatus({ silent: true });
     } catch (err) {
-      showToast(`⚠️ 锁旋律重配和声失败：${(err as Error).message}`);
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 锁旋律重配和声失败：${(err as Error).message}`);
+      }
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
+    }
+  }
+
+  async function handleReaperApplyFxChain(genre: AllGenreId, includeReverbBus: boolean) {
+    const ticket = beginReaperAction("apply-fx");
+    if (!ticket) return;
+    try {
+      // 纯浏览器或 REAPER 离线时按钮语义是「预览」：只在本地算配方，绝不发起可能改动 REAPER 的请求。
+      if (!token || reaperStatus?.connected !== true) {
+        setReaperFxChainResult({ destination: "offline-plan", plan: planGenreFxChain(genre) });
+        showToast(`🎹 已生成「${ALL_GENRE_MAP[genre].shortLabel}」开源音色配方（未改动 REAPER）`);
+        return;
+      }
+      const { res, data } = await reaperPost("/api/daw/reaper/apply-fx-chain", { genre, includeReverbBus });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
+      if (!res.ok) {
+        reportReaperFailure(data, "挂载音色链");
+        void refreshReaperStatus({ silent: true });
+        return;
+      }
+      if (!isValidFxChainResponse(data)) {
+        showToast("⚠️ 挂载音色链返回数据格式异常，请稍后重试");
+        void refreshReaperStatus({ silent: true });
+        return;
+      }
+      const result: ReaperFxChainResult = {
+        destination: data.destination === "reaper" ? "reaper" : "offline-plan",
+        plan: data.plan as ReaperFxChainResult["plan"],
+        applied: data.applied as ReaperFxChainResult["applied"],
+      };
+      setReaperFxChainResult(result);
+      if (result.destination === "reaper") {
+        const appliedCount = result.applied?.appliedTracks?.length ?? 0;
+        const skippedCount = result.applied?.skippedUntagged?.length ?? 0;
+        showToast(
+          appliedCount > 0
+            ? `🎹 已为 ${appliedCount} 条轨道挂载「${ALL_GENRE_MAP[genre].shortLabel}」音色链${skippedCount > 0 ? `，跳过 ${skippedCount} 条未标记用户轨` : ""}（REAPER 内可 Ctrl+Z）`
+            : "ℹ️ 没有轨道被挂载：请先把曲目「推入 REAPER」，或检查这些轨道是否已有音色链",
+        );
+      } else {
+        setReaperStatus((prev) => (prev ? { ...prev, connected: false } : prev));
+        showToast("📴 REAPER 已断开：本次只生成了音色配方，未挂载任何插件");
+      }
+      void refreshReaperStatus({ silent: true });
+    } catch (err) {
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 挂载音色链失败：${(err as Error).message}`);
+        void refreshReaperStatus({ silent: true });
+      }
+    } finally {
+      endReaperAction(ticket.owner);
+    }
+  }
+
+  async function handleReaperRenderPreview(options: {
+    bounds: "project" | "time_selection";
+    sampleRate: 44100 | 48000;
+  }) {
+    if (!token) return;
+    const ticket = beginReaperAction("render-preview");
+    if (!ticket) return;
+    try {
+      const { res, data } = await reaperPost("/api/daw/reaper/render-preview", { ...options });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
+      if (!res.ok || !data.ok) {
+        reportReaperFailure(data, "渲染 REAPER 成品");
+        return;
+      }
+      if (!isValidRenderPreviewResponse(data)) {
+        showToast("⚠️ 渲染结果数据不完整，请重试");
+        return;
+      }
+      const preview = data as unknown as ReaperRenderPreviewResult;
+      setReaperRenderPreview(preview);
+      const lufs = preview.qc.integratedLufs;
+      const loudness =
+        typeof lufs === "number" && Number.isFinite(lufs)
+          ? `${lufs.toFixed(1)} LUFS`
+          : preview.qc.ffmpegUsed
+            ? "未测得响度"
+            : "未检测到 FFmpeg，仅测峰值";
+      showToast(`🎧 成品已渲染：${formatAudioDuration(preview.wavInfo.durationSeconds)} · ${loudness}`);
+    } catch (err) {
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 渲染 REAPER 成品失败：${(err as Error).message}`);
+      }
+    } finally {
+      endReaperAction(ticket.owner);
     }
   }
 
@@ -1819,21 +1958,25 @@ export function App() {
       downloadReaperRpp();
       return;
     }
-    if (!beginReaperAction("export-rpp")) return;
+    const ticket = beginReaperAction("export-rpp");
+    if (!ticket) return;
     try {
       const { res, data } = await reaperPost("/api/handoff/reaper-rpp", {
         includeExpressionCc: true,
         project: projectRef.current,
       });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
       if (res.ok) {
         showToast(`🎛️ 已落盘 ${data.rppRelativePath}（${data.trackCount} 轨 · ${data.noteCount} 音符）`);
       } else {
         showToast(`⚠️ 落盘 REAPER 工程失败：${data.message || data.error || "未知错误"}`);
       }
     } catch (err) {
-      showToast(`⚠️ 落盘 REAPER 工程失败：${(err as Error).message}`);
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 落盘 REAPER 工程失败：${(err as Error).message}`);
+      }
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
     }
   }
 
@@ -1848,21 +1991,25 @@ export function App() {
       showToast("⚠️ 当前工程没有可导出乐谱的音高轨，请先添加旋律或和声轨");
       return;
     }
-    if (!beginReaperAction("export-musicxml")) return;
+    const ticket = beginReaperAction("export-musicxml");
+    if (!ticket) return;
     try {
       const { res, data } = await reaperPost("/api/handoff/musicxml", {
         layerId,
         project: currentProject,
       });
+      if (!mountedRef.current || ticket.epoch !== reaperProjectEpochRef.current) return;
       if (res.ok) {
         showToast(`🎼 已落盘 ${data.musicXmlRelativePath}（${data.noteCount} 音符 · ${data.lyricCount} 句歌词）`);
       } else {
         showToast(`⚠️ 落盘乐谱失败：${data.message || data.error || "未知错误"}`);
       }
     } catch (err) {
-      showToast(`⚠️ 落盘乐谱失败：${(err as Error).message}`);
+      if (mountedRef.current && ticket.epoch === reaperProjectEpochRef.current) {
+        showToast(`⚠️ 落盘乐谱失败：${(err as Error).message}`);
+      }
     } finally {
-      endReaperAction();
+      endReaperAction(ticket.owner);
     }
   }
 
@@ -2003,6 +2150,7 @@ export function App() {
     try {
       const imported = OmpProjectSchema.parse(JSON.parse(await file.text()));
       if (imported.sections[0]?.id) setSelectedSectionId(imported.sections[0].id);
+      resetReaperContextForProjectSwap();
       await saveProjectToDisk(imported);
       setOpenMenu(null);
       showToast(`📂 已导入曲目《${imported.title}》`);
@@ -2022,6 +2170,7 @@ export function App() {
       // ignore
     }
     if (fresh.sections[0]?.id) setSelectedSectionId(fresh.sections[0].id);
+    resetReaperContextForProjectSwap();
     void saveProjectToDisk(fresh);
     setOpenMenu(null);
     showToast("🔄 已重置为初始示例工程");
@@ -2264,20 +2413,29 @@ export function App() {
   const reaperBadge = formatReaperStatusBadge(reaperStatus, Boolean(token));
   const reaperPanel = (
     <ReaperBridgePanel
+      projectEpoch={reaperProjectEpoch}
       hasBackend={Boolean(token)}
       status={reaperStatus}
       checking={reaperChecking}
       busy={reaperBusy}
       frozenPrompt={reaperPullFrozenPrompt}
       reharmResult={reaperReharmResult}
+      sections={project.sections}
+      defaultGenreId={inferDefaultGenreId(project)}
+      fxChainResult={reaperFxChainResult}
+      renderPreview={reaperRenderPreview}
       nextRevision={handoff.latestRevision + 1}
       onRefreshStatus={() => void refreshReaperStatus()}
       onTransport={(action) => void handleReaperTransport(action)}
       onPush={(mode) => void handleReaperPush(mode)}
       onPull={(unfreeze) => void handleReaperPull(unfreeze)}
       onDismissFrozenPrompt={() => setReaperPullFrozenPrompt(false)}
-      onReharmonize={(style) => void handleReaperReharmonize(style)}
+      onReharmonize={(style, sectionIds) => void handleReaperReharmonize(style, sectionIds)}
       onDismissReharmResult={() => setReaperReharmResult(null)}
+      onApplyFxChain={(genre, includeReverbBus) => void handleReaperApplyFxChain(genre, includeReverbBus)}
+      onDismissFxChainResult={() => setReaperFxChainResult(null)}
+      onRenderPreview={(options) => void handleReaperRenderPreview(options)}
+      onDismissRenderPreview={() => setReaperRenderPreview(null)}
       onExportRpp={(target) => void handleReaperExportRpp(target)}
       onExportMusicXml={(target) => void handleReaperExportMusicXml(target)}
     />

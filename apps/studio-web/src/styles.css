@@ -3231,6 +3231,276 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* ---- Phase 7B: 局部重配筹码 / 音色链 / 渲染质检 ---- */
+.reaper-section-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.reaper-section-chip {
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: 0.12s ease;
+}
+
+.reaper-section-chip:hover:not(:disabled) {
+  border-color: var(--border-hi);
+  color: var(--text);
+}
+
+.reaper-section-chip.active {
+  border-color: rgba(232, 164, 58, 0.55);
+  background: var(--gold-soft);
+  color: #f6cd84;
+}
+
+.reaper-section-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.reaper-pro-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.reaper-pro-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.reaper-pro-row .select {
+  flex: 0 1 180px;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.reaper-pro-action {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.reaper-fx-result,
+.reaper-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-hi);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(232, 164, 58, 0.06), rgba(232, 164, 58, 0));
+}
+
+.reaper-fx-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.reaper-fx-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.reaper-fx-card > strong {
+  font-size: 11.5px;
+  color: #f3d69b;
+}
+
+.reaper-fx-card > small {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.reaper-fx-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.reaper-fx-plugin {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.reaper-fx-plugin.open {
+  background: rgba(52, 195, 143, 0.16);
+  color: #a7f3d0;
+}
+
+.reaper-fx-plugin.builtin {
+  background: var(--gold-soft);
+  color: #f6cd84;
+}
+
+.reaper-fx-plugin.planned {
+  border-color: var(--border-hi);
+  background: var(--surface-3);
+  color: #e6e1d6;
+}
+
+.reaper-fx-line {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.reaper-fx-line.warn {
+  color: #f6cd84;
+}
+
+.reaper-fx-line.fine {
+  font-size: 10.5px;
+  opacity: 0.8;
+}
+
+.reaper-fx-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.reaper-fx-links a {
+  color: var(--gold);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.reaper-fx-links a:hover {
+  text-decoration: underline;
+}
+
+.reaper-preview-box audio {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  color-scheme: dark;
+}
+
+.reaper-health {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.reaper-health.good {
+  background: rgba(52, 195, 143, 0.18);
+  color: #a7f3d0;
+}
+
+.reaper-health.warn {
+  background: var(--gold-soft);
+  color: #f6cd84;
+}
+
+.reaper-health.danger {
+  background: rgba(235, 87, 105, 0.16);
+  color: #f7a8b2;
+}
+
+.reaper-health.muted {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
+.reaper-health-detail {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.reaper-qc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reaper-qc-chips > span {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #e6e1d6;
+}
+
+@media (max-width: 900px) {
+  .reaper-fx-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .reaper-pro-section {
+    padding: 9px;
+  }
+
+  .reaper-pro-row .select {
+    flex: 1 1 100%;
+  }
+
+  .reaper-pro-row .btn,
+  .reaper-pro-action {
+    flex: 1 1 100%;
+    justify-content: center;
+    white-space: normal;
+  }
+
+  .reaper-fx-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reaper-health-detail {
+    flex-basis: 100%;
+    order: 3;
+  }
+}
+
 .reaper-export {
   display: flex;
   flex-direction: column;

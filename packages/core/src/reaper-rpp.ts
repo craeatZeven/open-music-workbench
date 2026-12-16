@@ -47,6 +47,7 @@ export interface ReaperBridgeTrackSnapshot {
 
 export interface ReaperBridgeMarkerSnapshot {
   id?: string | number;
+  sectionId?: string;
   name: string;
   startTick?: number;
   tick?: number;
@@ -262,6 +263,7 @@ function snapshotSections(
   timeSignature: SectionSpec["timeSignature"],
   bpm: number,
   layers: TrackLayer[],
+  baseProject?: OmpProject,
 ): SectionSpec[] {
   const barTicks = 960 * timeSignature[0] * 4 / timeSignature[1];
   const markers = (snapshot.markers ?? []).flatMap((marker) => {
@@ -299,13 +301,19 @@ function snapshotSections(
 
   const ids = new Set<string>();
   const bars = [...boundaries].filter((bar) => bar < totalBars).sort((a, b) => a - b);
+  const baseSections = baseProject?.sections ?? [];
+  const alignedWithBase = baseSections.length === bars.length;
   return bars.map((bar, index) => {
     const start = starts.get(bar);
-    const name = start?.name || `Section ${index + 1}`;
+    const baseMatch = alignedWithBase ? baseSections[index] : undefined;
+    const name = start?.name || baseMatch?.name || `Section ${index + 1}`;
+    const preferredId = start?.marker.sectionId?.trim()
+      || (baseMatch && (!start?.name || start.name === baseMatch.name) ? baseMatch.id : undefined)
+      || (start?.marker.id === undefined ? `reaper-section-${index + 1}` : `reaper-section-${start.marker.id}`);
     return {
-      id: uniqueId(ids, start?.marker.id === undefined ? `reaper-section-${index + 1}` : `reaper-section-${start.marker.id}`),
+      id: uniqueId(ids, preferredId),
       name,
-      kind: start?.marker.kind ?? sectionKind(name),
+      kind: start?.marker.kind ?? (start?.name ? sectionKind(start.name) : baseMatch?.kind ?? sectionKind(name)),
       startBar: bar + 1,
       barCount: (bars[index + 1] ?? totalBars) - bar,
       // The reference analyzer treats an empty tonic as an absent key hint.
@@ -325,7 +333,7 @@ export function parseReaperBridgeStateToProject(
   const timeSignature = denominator === 1 ? [beats * 2, 2] : [beats, denominator];
   const meter = SectionSpecSchema.shape.timeSignature.parse(timeSignature);
   const layers = TrackLayerSchema.array().parse(snapshotLayers(snapshot, baseProject));
-  const sections = snapshotSections(snapshot, meter, bpm, layers);
+  const sections = snapshotSections(snapshot, meter, bpm, layers, baseProject);
   const draft: OmpProject = {
     $schema: OMP_SCHEMA_URL,
     artist: "Open Music Creator",

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -10,6 +10,9 @@ import fastifyStatic from "@fastify/static";
 import YAML from "yaml";
 import { z } from "zod";
 import {
+  ALL_GENRE_MAP,
+  LayerRoleSchema,
+  type AllGenreId,
   AssetsLockSchema,
   HandoffStateSchema,
   OmpProjectSchema,
@@ -94,7 +97,11 @@ import {
 } from "./wav-utils.js";
 
 import {
+  REAPER_PREVIEW_FILENAME,
   ReaperBridgeError,
+  applyGenreFxChainToReaper,
+  renderReaperPreviewAudio,
+  scanReaperPlugins,
   WorkbenchReaperClient,
   pullProjectFromReaper,
   pushProjectToReaper,
@@ -124,6 +131,7 @@ export interface WorkbenchServerOptions {
   }) => Promise<{ ok: boolean; message?: string }>;
 }
 
+const ALL_GENRE_IDS = Object.keys(ALL_GENRE_MAP) as [AllGenreId, ...AllGenreId[]];
 const barNumber = z.number().int().min(1).max(100000);
 const transportBody = z.object({
   action: z.enum(["play", "stop", "pause", "goto_bar", "loop_bars"]),
@@ -830,11 +838,142 @@ export async function createWorkbenchServer(
     return { ok: true, applied, project, handoff, summary, liveTrackCount: snapshot.tracks.length };
   }));
 
+  async function resolveReaperPreviewDir(create: boolean) {
+    let directory = songRoot;
+    for (const name of ["build", "reaper-previews"]) {
+      const next = resolveSafeSubpath(directory, name);
+      if (create) {
+        await mkdir(next).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error;
+        });
+      }
+      directory = await canonicalSubpath(songRoot, next);
+      if (directory !== next || !(await lstat(next)).isDirectory()) {
+        throw new Error("Invalid preview directory");
+      }
+    }
+    return directory;
+  }
+
+  async function resolveReaperPreviewFile(fileName: string) {
+    const directory = await resolveReaperPreviewDir(false);
+    const target = resolveSafeSubpath(directory, fileName);
+    const actual = await canonicalSubpath(directory, target);
+    if (actual !== target || !(await lstat(target)).isFile()) throw new Error("Invalid preview file");
+    return actual;
+  }
+
+  let renderPreviewInFlight = false;
+
+  app.get("/api/daw/reaper/plugins", async (req) => {
+    const { genre } = parseRouteBody(z.object({ genre: z.enum(ALL_GENRE_IDS).optional() }), req.query);
+    return scanReaperPlugins(reaper, { genre });
+  });
+
+  app.post("/api/daw/reaper/apply-fx-chain", {
+    errorHandler: (error, req, reply) => {
+      if (error instanceof ReaperBridgeError) return sendReaperError(error, reply);
+      if ((error as { statusCode?: number }).statusCode === 400) return reply.code(400).send({ ok: false, error: error.message });
+      req.log.error(error);
+      return reply.code(500).send({ ok: false, error: "REAPER_FX_APPLY_FAILED", message: "挂载开源音色链失败，请检查 REAPER 连接状态。" });
+    },
+  }, serializeSongMutation(async (req) => {
+    const { genre, ...settings } = parseRouteBody(z.object({
+      genre: z.enum(ALL_GENRE_IDS),
+      roles: z.array(LayerRoleSchema).optional(),
+      skipExisting: z.boolean().optional(),
+      includeReverbBus: z.boolean().optional(),
+    }).strict(), req.body);
+    return { ok: true, ...await applyGenreFxChainToReaper(reaper, genre, settings) };
+  }));
+
+  app.post("/api/daw/reaper/render-preview", {
+    errorHandler: (error, _req, reply) => sendReaperError(error, reply),
+  }, async (req, reply) => {
+    const { fileName: requestedName, ...settings } = parseRouteBody(z.object({
+      bounds: z.enum(["project", "time_selection", "bars"]).optional(),
+      startBar: barNumber.optional(),
+      endBar: barNumber.optional(),
+      sampleRate: z.union([z.literal(44100), z.literal(48000)]).optional(),
+      fileName: z.string().min(1).max(80).optional(),
+    }).strict().refine(({ bounds, startBar, endBar }) =>
+      bounds !== "bars" || (startBar !== undefined && endBar !== undefined && startBar <= endBar),
+    { message: "Invalid render bar range" }), req.body === undefined ? {} : req.body);
+    if (renderPreviewInFlight) {
+      return reply.code(409).send({
+        error: "REAPER_RENDER_BUSY",
+        message: "当前已有 REAPER 音频渲染正在进行中，请稍候完成后再试。",
+      });
+    }
+    if (!(await reaper.getStatus()).connected) {
+      throw new ReaperBridgeError("REAPER_OFFLINE", "Reaper bridge is offline");
+    }
+    let outputDir: string;
+    try {
+      outputDir = await resolveReaperPreviewDir(true);
+    } catch {
+      return reply.code(400).send({ ok: false, error: "Invalid preview directory" });
+    }
+    const suffix = randomUUID().slice(0, 8);
+    const stem = requestedName?.replace(/\.wav$/i, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 71)
+      || `reaper-preview-${Date.now()}`;
+    const fileName = `${stem}-${suffix}.wav`;
+    renderPreviewInFlight = true;
+    try {
+      const { sizeBytes } = await renderReaperPreviewAudio(reaper, { ...settings, outputDir, fileName });
+      const filePath = await resolveReaperPreviewFile(fileName);
+      const { sampleRate, numChannels, bitsPerSample, durationSeconds, peakDbfs } =
+        parseWavBuffer(await readFile(filePath));
+      const ffmpeg = await detectFfmpeg(options.workspaceRoot);
+      const ebur128 = ffmpeg.available && ffmpeg.binaryPath
+        ? await measureEbur128WithFfmpeg(ffmpeg.binaryPath, await resolveReaperPreviewFile(fileName))
+        : null;
+      return {
+        ok: true, fileName, sizeBytes,
+        relativePath: `build/reaper-previews/${fileName}`,
+        previewUrl: `/api/daw/reaper/preview-audio/${fileName}`,
+        wavInfo: { sampleRate, numChannels, bitsPerSample, durationSeconds, peakDbfs },
+        qc: { ffmpegUsed: ebur128 !== null, ...ebur128 },
+      };
+    } catch (error) {
+      if (error instanceof ReaperBridgeError) throw error;
+      req.log.error(error);
+      return reply.code(500).send({ ok: false, error: "Could not render or analyze preview" });
+    } finally {
+      renderPreviewInFlight = false;
+    }
+  });
+
+  app.get<{ Params: { fileName: string } }>("/api/daw/reaper/preview-audio/:fileName", async (req, reply) => {
+    const { fileName } = req.params;
+    if (!REAPER_PREVIEW_FILENAME.test(fileName)) {
+      return reply.code(400).send({ ok: false, error: "Invalid WAV filename" });
+    }
+    const notFound = { ok: false, error: "Preview audio not found" };
+    const file = await resolveReaperPreviewFile(fileName).then((target) =>
+      open(target, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)),
+    ).catch(() => null);
+    if (!file) return reply.code(404).send(notFound);
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) {
+        await file.close();
+        return reply.code(404).send(notFound);
+      }
+      return reply.type("audio/wav").header("Content-Length", info.size)
+        .header("Cache-Control", "no-store").send(file.createReadStream());
+    } catch {
+      await file.close();
+      return reply.code(404).send(notFound);
+    }
+  });
+
   app.post("/api/daw/reaper/reharmonize", {
     errorHandler: (error, _req, reply) => sendReaperError(error, reply),
   }, serializeSongMutation(async (req, reply) => {
     const body = parseRouteBody(z.object({
       sectionId: z.string().min(1).optional(),
+      sectionIds: z.array(z.string().min(1)).min(1).max(32).optional(),
       style: z.enum(["bright-pop", "cinematic-epic", "emotional-minor", "jazz-lofi", "pentatonic-east"]).optional(),
       applyToProject: z.boolean().optional(),
     }).strict(), req.body === undefined ? {} : req.body);
@@ -849,6 +988,7 @@ export async function createWorkbenchServer(
     const baseProject = await readSongProject();
     const result = await reharmonizeReaperProjectLocked(reaper, {
       sectionId: body.sectionId,
+      sectionIds: body.sectionIds,
       style: body.style,
       baseProject,
     });

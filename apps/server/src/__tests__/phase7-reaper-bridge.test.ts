@@ -3,12 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { createDefaultOmpProject, type OmpProject } from "@omp/core";
+import { createDefaultOmpProject, getAllSectionTickBounds, parseReaperBridgeStateToProject, type OmpProject } from "@omp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createWorkbenchServer, type BridgeSnapshot } from "../index.js";
 
+import { detectFfmpeg } from "../ffmpeg-qc.js";
+import { encodeStereo16BitWav } from "../wav-utils.js";
+
 const workspaceRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const offlineEndpoints = ["push", "pull", "reharmonize", "transport"].map((name) => "/api/daw/reaper/" + name);
+const reaperApi = "/api/daw/reaper";
+const fxEndpoint = reaperApi + "/apply-fx-chain";
+const renderEndpoint = reaperApi + "/render-preview";
 const exports = ["/api/handoff/reaper-rpp", "/api/handoff/musicxml"];
 
 const liveSnapshot: BridgeSnapshot = {
@@ -62,6 +68,7 @@ describe("Phase 7 Reaper integration", () => {
   async function startBridge(
     snapshotAtRead = (_read: number) => liveSnapshot,
     statusOverrides: Record<string, unknown> = {},
+    respond?: (request: IpcRequest) => Promise<unknown>,
   ) {
     const requestDir = path.join(bridgeDir, "requests");
     const responseDir = path.join(bridgeDir, "responses");
@@ -79,7 +86,7 @@ describe("Phase 7 Reaper integration", () => {
           requests.push(request);
           const data = request.command === "read_midi" ? snapshotAtRead(++reads)
             : request.command === "transport" ? { playState: request.params.action === "play" ? 1 : 0 }
-              : { trackIds: ["bass", "harmony"] };
+              : await respond?.(request) ?? { trackIds: ["bass", "harmony"] };
           const response = path.join(responseDir, file);
           await writeFile(response + ".tmp", JSON.stringify({ ok: true, data }));
           await rename(response + ".tmp", response);
@@ -109,7 +116,7 @@ describe("Phase 7 Reaper integration", () => {
   }
 
   it("requires the session token on every new POST endpoint", async () => {
-    for (const url of [...exports, ...offlineEndpoints]) {
+    for (const url of [...exports, ...offlineEndpoints, fxEndpoint, renderEndpoint]) {
       expect((await post(url, undefined, null)).statusCode).toBe(401);
       expect((await post(url, undefined, "wrong")).statusCode).toBe(401);
     }
@@ -272,6 +279,133 @@ describe("Phase 7 Reaper integration", () => {
     expect(disk.genreTags).toEqual(["city-pop", "synthwave"]);
     expect(disk.layers.find(({ role }) => role === "melody")!.notes).toEqual(liveSnapshot.tracks[0]!.notes);
     expect((await post(offlineEndpoints[1]!)).json().applied).toBe(true);
+  });
+
+  it("plans offline and uses scanned plugins when applying an online FX chain", async () => {
+    const genre = "pop-modern";
+    const getPlugins = (value: string) => session.app.inject({
+      url: reaperApi + "/plugins?genre=" + value, headers: { host: "localhost" },
+    });
+    expect((await getPlugins("invalid")).statusCode).toBe(400);
+    const offline = await getPlugins(genre);
+    expect(offline.statusCode).toBe(200);
+    expect(offline.json()).toMatchObject({
+      connected: false, installedPlugins: [], catalog: expect.any(Array), plan: expect.any(Object),
+    });
+    expect((await post(fxEndpoint, { genre })).json()).toMatchObject({ ok: true, destination: "offline-plan" });
+    const plugins = ["VST3i: Sfizz", "VST3: Dragonfly Hall Reverb"];
+    await startBridge(undefined, {}, async ({ command }) =>
+      command === "scan_fx" ? { plugins } : { appliedTracks: [] });
+    const online = await getPlugins(genre);
+    expect(online.statusCode).toBe(200);
+    expect(online.json()).toMatchObject({ connected: true, installedPlugins: plugins });
+    const applied = await post(fxEndpoint, { genre, roles: ["harmony"], skipExisting: true });
+    expect(applied.statusCode).toBe(200);
+    expect(applied.json()).toMatchObject({ ok: true, destination: "reaper", applied: { appliedTracks: [] } });
+    expect(requests.map(({ command }) => command)).toEqual(["scan_fx", "scan_fx", "apply_fx_chain"]);
+    expect(requests[2]!.params).toMatchObject({
+      skipExisting: true, reverbBus: expect.any(Object), tracks: [{ role: "harmony" }],
+    });
+    const tracks = requests[2]!.params.tracks as { fxSlots: { slot: string }[] }[];
+    expect(tracks[0]!.fxSlots.some(({ slot }) => slot === "reverb")).toBe(false);
+  });
+
+  it("rejects offline renders and preview-directory escapes", async () => {
+    const offline = await post(renderEndpoint, {});
+    expect(offline.statusCode).toBe(409);
+    expect(offline.json().error).toBe("REAPER_OFFLINE");
+    await startBridge();
+    const outside = path.join(temp, "outside");
+    await mkdir(outside);
+    await symlink(outside, path.join(songDir, "build", "reaper-previews"), "junction");
+    expect((await post(renderEndpoint, {})).statusCode).toBe(400);
+    expect(await readdir(outside)).toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("renders and streams a stereo WAV with measured preview QC", async () => {
+    const sampleRate = 44100;
+    const tone = Float32Array.from({ length: sampleRate }, (_, i) => 0.25 * Math.sin(i * 2 * Math.PI * 440 / sampleRate));
+    const wav = Buffer.from(encodeStereo16BitWav(tone, tone, sampleRate));
+    await startBridge(undefined, {}, async ({ params }) => {
+      const outputPath = path.join(String(params.outputDir), String(params.fileName));
+      await writeFile(outputPath, wav, { flag: "wx" });
+      return { outputPath, sizeBytes: wav.length, sampleRate, channels: 2, bounds: params.bounds };
+    });
+    expect((await post(renderEndpoint, { bounds: "bars", startBar: 3, endBar: 2 })).statusCode).toBe(400);
+    const result = await post(renderEndpoint, { bounds: "bars", startBar: 1, endBar: 2, sampleRate });
+    expect(result.statusCode).toBe(200);
+    const body = result.json();
+    expect(body).toMatchObject({
+      ok: true, sizeBytes: wav.length,
+      wavInfo: { sampleRate, numChannels: 2, bitsPerSample: 16, durationSeconds: 1, peakDbfs: expect.any(Number) },
+    });
+    if ((await detectFfmpeg(workspaceRoot)).available) {
+      expect(body.qc).toMatchObject({
+        ffmpegUsed: true, integratedLufs: expect.any(Number), lraLu: expect.any(Number),
+        truePeakDbtp: expect.any(Number), plrLu: expect.any(Number),
+      });
+    } else {
+      expect(body.qc.ffmpegUsed).toBe(false);
+    }
+    const headers = { host: "localhost" };
+    const audio = await session.app.inject({ url: body.previewUrl, headers });
+    expect(audio.statusCode).toBe(200);
+    expect(audio.headers).toMatchObject({
+      "content-type": "audio/wav", "content-length": String(wav.length), "cache-control": "no-store",
+    });
+    expect(audio.rawPayload).toEqual(wav);
+    const invalid = await session.app.inject({ url: reaperApi + "/preview-audio/..%2Fx.wav", headers });
+    expect([400, 404]).toContain(invalid.statusCode);
+  });
+
+  it("patches only selected section ranges while retaining the live melody", async () => {
+    const untouchedNote = { id: "middle", startTick: 16000, durationTicks: 480, midi: 42, velocity: 80 };
+    const snapshot = {
+      ...liveSnapshot, totalBars: 12,
+      tracks: liveSnapshot.tracks.map((track) => track.id === "bass" ? { ...track, notes: [untouchedNote] } : track),
+    };
+    await startBridge(() => snapshot);
+    const base = parseReaperBridgeStateToProject(snapshot, await diskProject());
+    const bounds = getAllSectionTickBounds(base);
+    const selected = [bounds[0]!, bounds.at(-1)!];
+    const ids = selected.map(({ section }) => section.id);
+    const response = await post(offlineEndpoints[2]!, { sectionId: ids[0], sectionIds: ids });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ sectionIds: ids, melodyPreserved: true });
+    const sync = requests.find(({ command }) => command === "sync_tracks")!;
+    const tracks = sync.params.tracks as Record<string, unknown>[];
+    expect(tracks).toHaveLength(2);
+    for (const track of tracks) {
+      expect(track).not.toHaveProperty("replaceRange");
+      expect(track.replaceRanges).toEqual(selected.map(({ startTick, endTick }) => ({ startTick, endTick })));
+    }
+    const project = await diskProject();
+    expect(project.layers.find(({ id }) => id === "melody")!.notes).toEqual(liveSnapshot.tracks[0]!.notes);
+    expect(project.layers.find(({ id }) => id === "bass")!.notes
+      .filter(({ startTick }) => startTick >= bounds[1]!.startTick && startTick < bounds[1]!.endTick))
+      .toEqual([untouchedNote]);
+    const invalid = await post(offlineEndpoints[2]!, { sectionIds: [ids[0], "nonexistent"] });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe("SECTION_NOT_FOUND");
+    expect(requests.filter(({ command }) => command === "sync_tracks")).toHaveLength(1);
+  });
+
+  it("rejects partial section reharmonize when REAPER regions indicate mixed time signatures", async () => {
+    const mixedMeterSnapshot: BridgeSnapshot = {
+      ...liveSnapshot,
+      totalBars: 8,
+      markers: [
+        { id: 1, sectionId: "sec-a", name: "A", kind: "Verse", startTick: 0, endTick: 7680 },
+        { id: 2, sectionId: "sec-b", name: "B", kind: "Chorus", startTick: 7680, endTick: 16320 },
+        { id: 3, sectionId: "sec-c", name: "C", kind: "Outro", startTick: 16320, endTick: 24000 },
+      ],
+    };
+    await startBridge(() => mixedMeterSnapshot);
+    const conflict = await post(offlineEndpoints[2]!, { sectionIds: ["sec-c"] });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toBe("REAPER_CONFLICT");
+    expect(requests.filter(({ command }) => command === "sync_tracks")).toHaveLength(0);
   });
 
   it("round-trips a locked melody, preserves metadata, blocks frozen default reharmonize, and patches single section ranges", async () => {

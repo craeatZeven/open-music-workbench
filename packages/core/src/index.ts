@@ -22,3 +22,4 @@ export * from "./share.js";
 export * from "./opus.js";
 export * from "./reaper-rpp.js";
 export * from "./musicxml.js";
+export * from "./reaper-fx-chains.js";

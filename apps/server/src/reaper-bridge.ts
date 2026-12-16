@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  OPEN_PLUGIN_CATALOG,
+  planGenreFxChain,
+  type AllGenreId,
+  type LayerRole,
   generateOrchestralExpressionForLayer,
   getAllSectionTickBounds,
   parseReaperBridgeStateToProject,
@@ -135,7 +139,7 @@ export class WorkbenchReaperClient {
           const result = JSON.parse(contents);
           if (result.ok !== true) {
             const message = String(result.error ?? "Reaper command failed");
-            if (/Active Reaper project changed before sync|Target track disappeared before sync/.test(message)) {
+            if (/Active (?:Reaper|REAPER) project changed|Target track disappeared before sync/.test(message)) {
               throw new ReaperBridgeError("REAPER_CONFLICT", message);
             }
             throw new Error(message);
@@ -195,7 +199,7 @@ export async function pushProjectToReaper(
     timeSignature: project.sections[0]?.timeSignature,
     meters: bounds.map(({ section, startTick }) => ({ startTick, timeSignature: section.timeSignature })),
     markers: bounds.map(({ section, startTick, endTick }) => ({
-      name: section.name, kind: section.kind, startTick, endTick,
+      sectionId: section.id, name: section.name, kind: section.kind, startTick, endTick,
     })),
   };
 
@@ -266,14 +270,37 @@ export async function pullProjectFromReaper(
 
 export async function reharmonizeReaperProjectLocked(
   client: ReaperClient,
-  options: { sectionId?: string; style?: ReharmonizeStyle; baseProject?: OmpProject } = {},
+  options: { sectionId?: string; sectionIds?: readonly string[]; style?: ReharmonizeStyle; baseProject?: OmpProject } = {},
 ) {
   const source = await pullProjectFromReaper(client, { baseProject: options.baseProject });
   const { snapshot, capturedTracks } = source;
   const signature = computeMelodySignature(source.project);
-  const sections = options.sectionId === undefined ? source.project.sections
-    : source.project.sections.filter(({ id }) => id === options.sectionId);
-  if (!sections.length) throw new ReaperBridgeError("SECTION_NOT_FOUND", "Section not found");
+  const selectedIds = new Set(options.sectionIds);
+  if (options.sectionId !== undefined) selectedIds.add(options.sectionId);
+  const sections = selectedIds.size
+    ? source.project.sections.filter(({ id }) => selectedIds.has(id))
+    : source.project.sections;
+  if (!sections.length || (selectedIds.size && sections.length !== selectedIds.size)) {
+    throw new ReaperBridgeError("SECTION_NOT_FOUND", "Section not found");
+  }
+
+  if (selectedIds.size && snapshot.markers?.length) {
+    const [num, den] = source.project.sections[0]?.timeSignature ?? [4, 4];
+    const barTicks = source.project.ppq * num * 4 / den;
+    const offGrid = snapshot.markers.some((m) => {
+      const s = m.startTick ?? m.tick;
+      const e = m.endTick;
+      const badStart = typeof s === "number" && Number.isFinite(s) && Math.abs(s - Math.round(s / barTicks) * barTicks) > 1;
+      const badEnd = typeof e === "number" && Number.isFinite(e) && Math.abs(e - Math.round(e / barTicks) * barTicks) > 1;
+      return badStart || badEnd;
+    });
+    if (offGrid) {
+      throw new ReaperBridgeError(
+        "REAPER_CONFLICT",
+        "检测到 REAPER 工程存在混合拍号区段偏移：为防止误删相邻段音符，请改用「全曲」重配。",
+      );
+    }
+  }
 
   const style = options.style ?? "bright-pop";
   let project = source.project;
@@ -289,10 +316,9 @@ export async function reharmonizeReaperProjectLocked(
   }
 
   const sectionBounds = getAllSectionTickBounds(project);
-  const singleRange = options.sectionId !== undefined
-    ? sectionBounds.find(({ section }) => section.id === options.sectionId)
-    : undefined;
-  const replaceRange = singleRange ? { startTick: singleRange.startTick, endTick: singleRange.endTick } : undefined;
+  const replaceRanges = sectionBounds
+    .filter(({ section }) => selectedIds.has(section.id))
+    .map(({ startTick, endTick }) => ({ startTick, endTick }));
 
   function verifyMelody(live: typeof source, message: string, reaperModified = false) {
     if (!snapshot.projectToken || live.snapshot.projectToken !== snapshot.projectToken
@@ -332,7 +358,8 @@ export async function reharmonizeReaperProjectLocked(
       ...layer,
       notes: layer.notes.map((note) => ({ ...note, channel: raw.get(note.id)?.channel })),
       trackGuid: current?.trackGuid,
-      ...(replaceRange ? { replaceRange } : {}),
+      ...(replaceRanges.length ? { replaceRanges } : {}),
+      ...(replaceRanges.length === 1 ? { replaceRange: replaceRanges[0] } : {}),
       ccEvents: current?.ccEvents ?? generateOrchestralExpressionForLayer(layer, project.ppq).ccEvents,
     }];
   });
@@ -355,4 +382,87 @@ export async function reharmonizeReaperProjectLocked(
     project, style, sectionIds: sections.map(({ id }) => id), avoidBefore, avoidAfter,
     chordsSummary, melodyPreserved: true as const, skippedUntagged, sync, reaperSynced,
   };
+}
+
+
+export async function scanReaperPlugins(
+  client: ReaperClient,
+  options?: { genre?: AllGenreId; roles?: readonly LayerRole[] },
+) {
+  const { connected } = await client.getStatus();
+  const scanResult = connected
+    ? await client.sendCommand<{ plugins: string[]; projectToken?: string }>("scan_fx", {
+      queries: OPEN_PLUGIN_CATALOG.flatMap(({ reaperMatchNames }) => reaperMatchNames),
+    })
+    : { plugins: [] as string[], projectToken: undefined };
+  const installedPlugins = scanResult.plugins;
+  const genre = options?.genre;
+  return {
+    connected, installedPlugins, projectToken: scanResult.projectToken, catalog: OPEN_PLUGIN_CATALOG,
+    ...(genre ? { plan: planGenreFxChain(genre, {
+      roles: options.roles,
+      ...(connected ? { availablePlugins: installedPlugins } : {}),
+    }) } : {}),
+  };
+}
+
+export async function applyGenreFxChainToReaper(
+  client: ReaperClient,
+  genre: AllGenreId,
+  options?: { roles?: readonly LayerRole[]; skipExisting?: boolean; includeReverbBus?: boolean },
+) {
+  const { connected, plan, projectToken } = await scanReaperPlugins(client, { genre, roles: options?.roles });
+  if (!plan) throw new Error("Missing genre FX plan");
+  if (!connected) return { destination: "offline-plan" as const, plan };
+  const useBus = options?.includeReverbBus !== false;
+  const applied = await client.sendCommand("apply_fx_chain", {
+    ...(projectToken ? { expectedProject: projectToken } : {}),
+    tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer }) => ({
+      role, instrumentCandidates, mixer,
+      fxSlots: fxChain.filter(({ slot }) => !useBus || slot !== "reverb"),
+    })),
+    skipExisting: options?.skipExisting,
+    ...(useBus ? { reverbBus: plan.reverbBus } : {}),
+  }, 60_000);
+  return { destination: "reaper" as const, plan, applied };
+}
+
+export const REAPER_PREVIEW_FILENAME = /^[A-Za-z0-9_-]{1,80}\.wav$/;
+
+export async function renderReaperPreviewAudio(
+  client: ReaperClient,
+  options: {
+    outputDir: string;
+    fileName: string;
+    bounds?: "project" | "time_selection" | "bars";
+    startBar?: number;
+    endBar?: number;
+    sampleRate?: 44100 | 48000;
+  },
+) {
+  const { fileName, bounds, startBar, endBar } = options;
+  if (!REAPER_PREVIEW_FILENAME.test(fileName)) throw new Error("Invalid WAV filename");
+  if (bounds === "bars" && (startBar === undefined || endBar === undefined
+    || !Number.isInteger(startBar) || !Number.isInteger(endBar) || startBar < 1 || startBar > endBar)) {
+    throw new Error("Invalid render bar range");
+  }
+  await requireOnline(client);
+  const outputDir = path.resolve(options.outputDir);
+  const outputPath = path.join(outputDir, fileName);
+  await lstat(outputPath).then(() => { throw new Error("Render output already exists"); }, (error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  const rendered = await client.sendCommand<{
+    outputPath: string; sizeBytes: number; sampleRate: number; channels: number; bounds: typeof bounds;
+  }>("render_audio", { ...options, outputDir }, 300_000);
+  // Lua joins the directory and filename with a forward slash on Windows.
+  const luaOutput = outputDir + (outputDir.endsWith(path.sep) ? "" : "/") + fileName;
+  if (rendered.outputPath !== outputPath && rendered.outputPath !== luaOutput) {
+    throw new Error("Unexpected render output path");
+  }
+  const info = await lstat(outputPath);
+  if (!info.isFile() || info.size <= 44 || info.size !== rendered.sizeBytes) {
+    throw new Error("Invalid rendered WAV");
+  }
+  return { ...rendered, outputPath, fileName };
 }

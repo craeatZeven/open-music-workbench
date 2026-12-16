@@ -104,6 +104,28 @@ function session(framing: "line" | "length" = "line") {
   return { request, tool, call, send, responses, logs: () => logs };
 }
 
+function sineWav() {
+  const rate = 48000;
+  const samples = rate / 2;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let index = 0; index < samples; index++) {
+    wav.writeInt16LE(Math.round(8192 * Math.sin(2 * Math.PI * 440 * index / rate)), 44 + index * 2);
+  }
+  return wav;
+}
+
 async function mockReaper() {
   const requests = path.join(bridge, "requests");
   const responses = path.join(bridge, "responses");
@@ -125,6 +147,14 @@ async function mockReaper() {
         if (command === "read_midi") data = state;
         else {
           writes.push({ command, params });
+          if (command === "scan_fx") data = { plugins: ["VST3i: Sfizz", "VST3: Dragonfly Hall Reverb"] };
+          if (command === "apply_fx_chain") data = { appliedTracks: [], skippedUntagged: [] };
+          if (command === "render_audio") {
+            const outputPath = path.join(params.outputDir, params.fileName);
+            const wav = sineWav();
+            await writeFile(outputPath, wav);
+            data = { outputPath, sizeBytes: wav.length };
+          }
           if (command === "sync_tracks") {
             let nextTracks: any[];
             if (params.appendTracks) {
@@ -147,6 +177,10 @@ async function mockReaper() {
                     ...track,
                     trackGuid: prev?.trackGuid ?? track.trackGuid ?? `{GUID-${track.id}}`,
                     roleExplicit: true,
+                    notes: track.replaceRanges && prev ? [
+                      ...prev.notes.filter((note: any) => !withinRanges(note, track.replaceRanges)),
+                      ...track.notes.filter((note: any) => withinRanges(note, track.replaceRanges)),
+                    ] : track.notes,
                   });
                 }
               }
@@ -189,6 +223,7 @@ it.each(["line", "length"] as const)("speaks MCP JSON-RPC over %s frames", async
   expect(result.tools.map(({ name }: { name: string }) => name)).toEqual([
     "daw_status", "daw_read_project", "daw_compose_genre", "daw_apply_technique", "daw_reharmonize_locked_melody",
     "daw_audit_and_fix", "daw_deconstruct_reference", "daw_track_fx_and_mix", "daw_transport", "daw_export_bundle",
+    "daw_apply_genre_fx_chain", "daw_render_and_qc",
   ]);
   for (const tool of result.tools) {
     expect(tool.inputSchema.type).toBe("object");
@@ -382,13 +417,17 @@ it("protects untagged tracks, avoids silent overwrite, handles duplicate ids and
   if (process.platform === "win32") {
     const prevBridge = process.env.OMP_REAPER_BRIDGE_DIR;
     const prevLocal = process.env.LOCALAPPDATA;
+    const prevPublic = process.env.PUBLIC;
     try {
       delete process.env.OMP_REAPER_BRIDGE_DIR;
+      process.env.PUBLIC = "C:\\Users\\Public";
       process.env.LOCALAPPDATA = "C:\\Users\\测试中文用户\\AppData\\Local";
       const resolved = resolveDefaultBridgeDir();
       expect(/^[\x20-\x7e]+$/.test(resolved)).toBe(true);
     } finally {
       if (prevBridge !== undefined) process.env.OMP_REAPER_BRIDGE_DIR = prevBridge;
+      if (prevPublic !== undefined) process.env.PUBLIC = prevPublic;
+      else delete process.env.PUBLIC;
       if (prevLocal !== undefined) process.env.LOCALAPPDATA = prevLocal;
     }
   }
@@ -416,5 +455,66 @@ it("ships the six Lua commands, undo and heartbeat loop", async () => {
   const syntax = spawnSync("luac", ["-p", file], { cwd: workspace, encoding: "utf8" });
   if ((syntax.error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
     expect(syntax.status, syntax.stderr).toBe(0);
+  }
+});
+
+function withinRanges(note: { startTick: number }, ranges: { startTick: number; endTick: number }[]) {
+  return ranges.some(({ startTick, endTick }) => note.startTick >= startTick && note.startTick < endTick);
+}
+
+it("plans open plugins offline and loads detected plugins through live IPC", async () => {
+  const rpc = session();
+  const args = { genre: "pop-modern", roles: ["melody"] };
+  expect(await rpc.call("daw_apply_genre_fx_chain", args)).toMatchObject({ destination: "offline-plan" });
+  const reaper = await mockReaper();
+  const result = await rpc.call("daw_apply_genre_fx_chain", args);
+  expect(result.destination).toBe("reaper");
+  expect(result.plan.tracks[0].resolvedInstrument).toBe("VST3i: Sfizz");
+  expect(reaper.writes.map(({ command }) => command)).toEqual(["scan_fx", "apply_fx_chain"]);
+  expect(reaper.writes[1]!.params.tracks[0].instrumentCandidates[0]).toBe("VST3i: Sfizz");
+});
+
+it("rejects unsafe render paths and measures a real WAV when FFmpeg is installed", async () => {
+  const rpc = session();
+  const reaper = await mockReaper();
+  expect((await rpc.tool("daw_render_and_qc", { outputDir: "../outside" })).isError).toBe(true);
+  expect((await rpc.tool("daw_render_and_qc", { fileName: "../outside.wav" })).isError).toBe(true);
+  expect(reaper.writes).toEqual([]);
+  const rendered = await rpc.call("daw_render_and_qc", { fileName: "tone.wav" });
+  expect(path.basename(rendered.outputPath)).toBe("tone.wav");
+  expect(rendered.sizeBytes).toBe(sineWav().length);
+  expect(await readFile(rendered.outputPath)).toEqual(sineWav());
+  if (rendered.qc.ffmpegAvailable) {
+    expect(rendered.qc.integratedLufs).toBeGreaterThan(-20);
+    expect(rendered.qc.lraLu).toBe(0);
+    expect(rendered.qc.truePeakDbtp).toBeCloseTo(-12, 0);
+  } else {
+    expect(rendered.qc).toEqual({ ffmpegAvailable: false });
+  }
+});
+
+it("patches noncontiguous sections and preserves the melody and intervening sections", async () => {
+  const reaper = await mockReaper();
+  const rpc = session();
+  await rpc.call("daw_compose_genre", { genre: "pop-modern", seed: 19 });
+  const before = reaper.state();
+  const { parseReaperBridgeStateToProject, getAllSectionTickBounds } = await import("@omp/core");
+  const project = parseReaperBridgeStateToProject(before);
+  const all = getAllSectionTickBounds(project);
+  const targets = [all[0]!, all[2]!];
+  const ranges = targets.map(({ startTick, endTick }) => ({ startTick, endTick }));
+  const result = await rpc.call("daw_reharmonize_locked_melody", { sectionIds: targets.map(({ section }) => section.id) });
+  expect(result.melodyPreserved).toBe(true);
+  const written = reaper.writes.at(-1)!.params.tracks;
+  expect(written.length).toBeGreaterThan(0);
+  for (const track of written) {
+    expect(track.role).not.toBe("melody");
+    expect(track.replaceRanges).toEqual(ranges);
+  }
+  for (const track of before.tracks) {
+    const after = reaper.state().tracks.find(({ id }) => id === track.id)!;
+    if (track.role === "melody") expect(after).toEqual(track);
+    else expect(after.notes.filter((note) => !withinRanges(note, ranges)))
+      .toEqual(track.notes.filter((note) => !withinRanges(note, ranges)));
   }
 });

@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  ALL_GENRE_MAP, OmpProjectSchema, analyzeReferenceMidi, composeFullSongByGenre, composeSongWithLyricsAndHook,
+  OPEN_PLUGIN_CATALOG, planGenreFxChain, ALL_GENRE_MAP, OmpProjectSchema, analyzeReferenceMidi, composeFullSongByGenre, composeSongWithLyricsAndHook,
   exportProjectToDiffSingerDs, exportProjectToMidi, exportProjectToMusicXml, exportProjectToOpenUtauUstx,
   generateOrchestralExpressionForLayer, generateReaperRppFromProject, getAllSectionTickBounds,
   learnAndComposeOriginalFromReference, parseReaperBridgeStateToProject, reharmonizeSectionForMelody,
@@ -21,6 +23,8 @@ export interface DawToolOptions {
 }
 
 const descriptions = {
+  daw_apply_genre_fx_chain: "Plan and apply open-plugin chains to tagged REAPER tracks.",
+  daw_render_and_qc: "Render a WAV in the output sandbox and measure loudness with FFmpeg when available.",
   daw_status: "Check the Reaper bridge heartbeat and find installation instructions.",
   daw_read_project: "Read live Reaper MIDI, arrangement, key, chords and theory audit.",
   daw_compose_genre: "Compose a song in one of 16 genres, with optional lyrics and custom form.",
@@ -41,11 +45,14 @@ export class DawToolError extends Error {
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 
+type TickRange = { startTick: number; endTick: number };
+
 type BridgeTrack = ReaperBridgeTrackSnapshot & {
   trackGuid?: string;
   audioOnly?: boolean;
   roleExplicit?: boolean;
-  replaceRange?: { startTick: number; endTick: number };
+  replaceRange?: TickRange;
+  replaceRanges?: TickRange[];
 };
 type BridgeSnapshot = Omit<ReaperBridgeProjectSnapshot, "tracks"> & {
   projectToken?: string;
@@ -60,6 +67,25 @@ interface ProjectSource {
 
 function emptyProject(): OmpProject {
   return parseReaperBridgeStateToProject({ title: "New Song", bpm: 120, tracks: [] });
+}
+
+const runFile = promisify(execFile);
+
+async function measureLoudness(filename: string) {
+  try {
+    const { stderr } = await runFile("ffmpeg", ["-nostdin", "-nostats", "-i", filename,
+      "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], { timeout: 120_000, windowsHide: true });
+    const summary = stderr.slice(stderr.lastIndexOf("Summary:"));
+    const parse = (pattern: RegExp) => {
+      const value = Number(summary.match(pattern)?.[1]);
+      return Number.isFinite(value) ? value : null;
+    };
+    return { ffmpegAvailable: true, integratedLufs: parse(/I:\s*(-?[\d.]+) LUFS/),
+      lraLu: parse(/LRA:\s*(-?[\d.]+) LU/), truePeakDbtp: parse(/Peak:\s*(-?[\d.]+) dBFS/) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ffmpegAvailable: false };
+    throw error;
+  }
 }
 
 export function createDawTools(options: DawToolOptions = {}) {
@@ -103,7 +129,8 @@ export function createDawTools(options: DawToolOptions = {}) {
   async function sync(project: OmpProject, settings: {
     complete?: boolean; appendTracks?: boolean; trackIds?: readonly string[]; onlyRoles?: typeof accompaniment;
     snapshot?: BridgeSnapshot; capturedTracks?: Map<string, BridgeTrack>;
-    replaceRange?: { startTick: number; endTick: number };
+    replaceRange?: TickRange;
+    replaceRanges?: TickRange[];
   } = {}) {
     const bounds = getAllSectionTickBounds(project);
     const captured = settings.capturedTracks
@@ -115,7 +142,7 @@ export function createDawTools(options: DawToolOptions = {}) {
         if (settings.onlyRoles && !settings.onlyRoles.includes(layer.role)) return false;
         const prior = captured.get(layer.id);
         if (prior?.audioOnly) return false;
-        if (settings.onlyRoles && prior && prior.roleExplicit === false) {
+        if (settings.onlyRoles && prior && prior.roleExplicit !== true) {
           skippedUntagged.push(prior.name || layer.id);
           return false;
         }
@@ -126,7 +153,7 @@ export function createDawTools(options: DawToolOptions = {}) {
         const raw = new Map(prior?.notes.filter((note) => note.id !== undefined).map((note) => [note.id, note]));
         const notes = layer.notes.map((note) => ({ ...note, channel: raw.get(note.id)?.channel }));
         return { ...layer, notes, trackGuid: settings.appendTracks ? undefined : prior?.trackGuid,
-          replaceRange: settings.replaceRange,
+          replaceRange: settings.replaceRange, replaceRanges: settings.replaceRanges,
           ccEvents: prior?.ccEvents ?? generateOrchestralExpressionForLayer(layer, project.ppq).ccEvents };
       });
     if (!tracks.length) return { trackIds: [], skippedUntagged };
@@ -134,7 +161,7 @@ export function createDawTools(options: DawToolOptions = {}) {
       title: project.title, bpm: project.bpm, timeSignature: project.sections[0]?.timeSignature,
       meters: bounds.map(({ section, startTick }) => ({ startTick, timeSignature: section.timeSignature })),
       markers: bounds.map(({ section, startTick, endTick }) => ({
-        name: section.name, kind: section.kind, startTick, endTick,
+        sectionId: section.id, name: section.name, kind: section.kind, startTick, endTick,
       })),
     } : {};
     const synced = await onlineCommand<Record<string, unknown>>("sync_tracks", {
@@ -185,17 +212,41 @@ export function createDawTools(options: DawToolOptions = {}) {
     return saveDraft(project, outputDir);
   }
 
-  async function syncLocked(source: ProjectSource, project: OmpProject, trackIds?: string[]) {
+  function trackNotesKey(track?: BridgeTrack) {
+    if (!track) return "";
+    return JSON.stringify(
+      track.notes.map(({ startTick, durationTicks, midi, velocity, lyric }) =>
+        [startTick, durationTicks, midi, velocity, lyric ?? ""].join(":"),
+      ).sort(),
+    );
+  }
+
+  async function syncLocked(source: ProjectSource, project: OmpProject, trackIds?: string[], replaceRanges?: TickRange[]) {
     const signature = melodySignature(source.project);
     if (signature !== melodySignature(project)) throw new Error("Locked melody changed before sync");
-    // Refuse to overwrite an accompaniment track when a human changed the live melody
+    // Refuse to overwrite an accompaniment track when a human changed the live melody or accompaniment
     // while the analysis was in progress.
     const latest = await readLive();
     if (latest.snapshot?.projectToken !== source.snapshot?.projectToken || signature !== melodySignature(latest.project)) {
       throw new Error("Live melody changed during analysis. Retry with the latest project.");
     }
+    for (const layer of project.layers) {
+      if (!accompaniment.includes(layer.role)) continue;
+      if (trackIds && !trackIds.includes(layer.id)) continue;
+      const prior = source.capturedTracks?.get(layer.id);
+      const current = latest.capturedTracks?.get(layer.id);
+      if (prior?.audioOnly || current?.audioOnly) continue;
+      if ((prior && prior.roleExplicit !== true) || (current && current.roleExplicit !== true)) continue;
+      if (
+        prior?.trackGuid !== current?.trackGuid
+        || prior?.role !== current?.role
+        || trackNotesKey(prior) !== trackNotesKey(current)
+      ) {
+        throw new Error("Live accompaniment tracks changed during analysis. Retry with the latest project.");
+      }
+    }
     const syncResult = await sync(project, {
-      trackIds, onlyRoles: accompaniment, snapshot: source.snapshot, capturedTracks: source.capturedTracks,
+      trackIds, replaceRanges, onlyRoles: accompaniment, snapshot: source.snapshot, capturedTracks: source.capturedTracks,
     });
     const after = await readLive();
     if (after.snapshot?.projectToken !== source.snapshot?.projectToken || signature !== melodySignature(after.project)) {
@@ -243,14 +294,34 @@ export function createDawTools(options: DawToolOptions = {}) {
     },
     async daw_reharmonize_locked_melody(p: z.infer<typeof schemas.daw_reharmonize_locked_melody>) {
       const source = await readLive();
-      const sections = p.sectionId ? source.project.sections.filter(({ id }) => id === p.sectionId) : source.project.sections;
-      if (!sections.length) throw new Error("Section not found");
+      const requested = new Set([...(p.sectionIds ?? []), ...(p.sectionId ? [p.sectionId] : [])]);
+      const sections = source.project.sections.filter(({ id }) => !requested.size || requested.has(id));
+      if (!sections.length || (requested.size && requested.size !== sections.length)) throw new Error("Section not found");
+      if (requested.size && source.snapshot?.markers?.length) {
+        const [num, den] = source.project.sections[0]?.timeSignature ?? [4, 4];
+        const barTicks = source.project.ppq * num * 4 / den;
+        const offGrid = source.snapshot.markers.some((m) => {
+          const s = m.startTick ?? m.tick;
+          const e = m.endTick;
+          const badStart = typeof s === "number" && Number.isFinite(s) && Math.abs(s - Math.round(s / barTicks) * barTicks) > 1;
+          const badEnd = typeof e === "number" && Number.isFinite(e) && Math.abs(e - Math.round(e / barTicks) * barTicks) > 1;
+          return badStart || badEnd;
+        });
+        if (offGrid) {
+          throw new DawToolError(
+            "MIXED_METER_SECTION_PATCH",
+            "Mixed time-signature regions detected; omit sectionIds to reharmonize the full project safely.",
+          );
+        }
+      }
+      const ranges = requested.size ? getAllSectionTickBounds(source.project)
+        .filter(({ section }) => requested.has(section.id)).map(({ startTick, endTick }) => ({ startTick, endTick })) : undefined;
       const before = audit(source.project);
       let project = source.project;
       for (const section of sections) {
         project = reharmonizeSectionForMelody(project, section.id, p.style ?? "bright-pop").project;
       }
-      const syncResult = await syncLocked(source, project);
+      const syncResult = await syncLocked(source, project, undefined, ranges);
       return { ...musicSummary(project), melodyPreserved: true, before, after: audit(project), sync: syncResult };
     },
     async daw_audit_and_fix(p: z.infer<typeof schemas.daw_audit_and_fix>) {
@@ -275,6 +346,47 @@ export function createDawTools(options: DawToolOptions = {}) {
       );
       return { report, appliedSummary, originalityNote, composition: musicSummary(project),
         ...await deliver(project, p.outputDir, false, p.overwrite) };
+    },
+    async daw_apply_genre_fx_chain(p: z.infer<typeof schemas.daw_apply_genre_fx_chain>) {
+      if (!await connected()) return { destination: "offline-plan", plan: planGenreFxChain(p.genre, { roles: p.roles }) };
+      const { plugins, projectToken } = await client.sendCommand<{ plugins: string[]; projectToken?: string }>("scan_fx", {
+        queries: OPEN_PLUGIN_CATALOG.flatMap(({ reaperMatchNames }) => reaperMatchNames),
+      });
+      const plan = planGenreFxChain(p.genre, { availablePlugins: plugins, roles: p.roles });
+      const useBus = p.includeReverbBus !== false;
+      const applied = await client.sendCommand("apply_fx_chain", {
+        ...(projectToken ? { expectedProject: projectToken } : {}),
+        tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer }) => ({
+          role, instrumentCandidates, mixer,
+          fxSlots: fxChain.filter(({ slot }) => !useBus || slot !== "reverb"),
+        })),
+        skipExisting: p.skipExisting, reverbBus: useBus ? plan.reverbBus : undefined,
+      }, 60_000);
+      return { destination: "reaper", plan, applied };
+    },
+    async daw_render_and_qc(p: z.infer<typeof schemas.daw_render_and_qc>) {
+      const requested = p.fileName ?? ("render-" + randomUUID());
+      const fileName = requested.replace(/\.wav$/i, "") + ".wav";
+      if (!/^[A-Za-z0-9_-]+\.wav$/.test(fileName)) throw new Error("Invalid WAV file name");
+      if (p.bounds === "bars" && (!p.startBar || !p.endBar || p.startBar > p.endBar)) {
+        throw new Error("Specify a valid inclusive render bar range");
+      }
+      paths.validateOutput(p.outputDir ?? ".");
+      if (!await connected()) throw new DawToolError("REAPER_OFFLINE", "Reaper bridge is offline");
+      const outputDir = await paths.output(p.outputDir);
+      const expected = paths.validateOutput(path.join(outputDir, fileName));
+      await lstat(expected).then(() => { throw new Error("Render output already exists"); }, (error) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      const rendered = await client.sendCommand<{ outputPath: string; sizeBytes: number }>("render_audio",
+        { ...p, outputDir, fileName }, 300_000);
+      if (path.relative(expected, paths.validateOutput(rendered.outputPath)) !== "") {
+        throw new Error("Unexpected render output path");
+      }
+      await paths.output(p.outputDir);
+      const info = await lstat(expected);
+      if (!info.isFile() || info.size !== rendered.sizeBytes || info.size <= 44) throw new Error("Invalid rendered WAV");
+      return { ...rendered, outputPath: expected, qc: await measureLoudness(expected) };
     },
     async daw_track_fx_and_mix(p: z.infer<typeof schemas.daw_track_fx_and_mix>) {
       if ((p.action === "add" && !p.name) ||

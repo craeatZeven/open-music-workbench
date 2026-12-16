@@ -211,11 +211,18 @@ local function fx_list(track)
 end
 local function markers()
   local result = array()
+  local section_ids = {}
+  local _, raw_ids = r.GetProjExtState(0, "OMP", "section_ids")
+  if raw_ids and raw_ids ~= "" then
+    local ok_ids, parsed_ids = pcall(decode, raw_ids)
+    if ok_ids and type(parsed_ids) == "table" then section_ids = parsed_ids end
+  end
   local _, marker_count, region_count = r.CountProjectMarkers(0)
   for i = 0, marker_count + region_count - 1 do
     local _, region, position, ending, name, id = r.EnumProjectMarkers3(0, i)
     local kind, label = name:match("^%[OMP:([%a]+)%] (.*)$")
-    result[#result + 1] = { id = id, isRegion = region, name = label or name,
+    local key = tostring(id)
+    result[#result + 1] = { id = id, sectionId = section_ids[key], isRegion = region, name = label or name,
       kind = kind, startTick = time_tick(position), endTick = region and time_tick(ending) or nil }
   end
   return result
@@ -492,10 +499,15 @@ local function sync_tracks(p)
       if region and name:match("^%[OMP:[%a]+%] ") then r.DeleteProjectMarkerByIndex(0, i) end
     end
     local function seconds(t) return r.TimeMap2_QNToTime(0, t / 960) end
+    local section_ids = {}
     for _, marker in ipairs(p.markers) do
-      r.AddProjectMarker2(0, true, seconds(marker.startTick), seconds(marker.endTick),
+      local created_id = r.AddProjectMarker2(0, true, seconds(marker.startTick), seconds(marker.endTick),
         "[OMP:" .. (marker.kind or "Verse") .. "] " .. marker.name, -1, 0)
+      if marker.sectionId and created_id and created_id >= 0 then
+        section_ids[tostring(created_id)] = marker.sectionId
+      end
     end
+    r.SetProjExtState(0, "OMP", "section_ids", encode(section_ids))
   end
   local used, allowed, ids = {}, {}, array()
   for _, role in ipairs(p.onlyRoles or {}) do allowed[role] = true end
@@ -543,20 +555,24 @@ local function sync_tracks(p)
       r.GetSetMediaTrackInfo_String(track, "P_EXT:OMP_ID", layer.id, true)
       r.GetSetMediaTrackInfo_String(track, "P_EXT:OMP_ROLE", layer.role, true)
       r.GetSetMediaTrackInfo_String(track, "P_EXT:OMP_CHANNEL", tostring(channel), true)
-      local range = layer.replaceRange
-      local patched_in_place = false
-      if range and type(range.startTick) == "number" and type(range.endTick) == "number" then
+      local ranges = layer.replaceRanges or (layer.replaceRange and { layer.replaceRange })
+      local patched_in_place = ranges ~= nil
+      for _, range in ipairs(ranges or {}) do
+        assert(type(range.startTick) == "number" and type(range.endTick) == "number" and
+          range.endTick > range.startTick, "Invalid MIDI replacement range")
         local range_start_sec = r.TimeMap2_QNToTime(0, range.startTick / 960)
         local range_end_sec = r.TimeMap2_QNToTime(0, range.endTick / 960)
         local overlapping = {}
         for j = 0, r.CountTrackMediaItems(track) - 1 do
           local item = r.GetTrackMediaItem(track, j)
-          local take = r.GetActiveTake(item)
-          if take and r.TakeIsMIDI(take) then
-            local pos = r.GetMediaItemInfo_Value(item, "D_POSITION")
-            local stop = pos + r.GetMediaItemInfo_Value(item, "D_LENGTH")
-            if stop > range_start_sec + 1e-6 and pos < range_end_sec - 1e-6 then
-              overlapping[#overlapping + 1] = take
+          if r.GetMediaItemInfo_Value(item, "B_MUTE") == 0 then
+            local take = r.GetActiveTake(item)
+            if take and r.TakeIsMIDI(take) then
+              local pos = r.GetMediaItemInfo_Value(item, "D_POSITION")
+              local stop = pos + r.GetMediaItemInfo_Value(item, "D_LENGTH")
+              if stop > range_start_sec + 1e-6 and pos < range_end_sec - 1e-6 then
+                overlapping[#overlapping + 1] = take
+              end
             end
           end
         end
@@ -570,23 +586,66 @@ local function sync_tracks(p)
                 if t >= range.startTick and t < range.endTick then r.MIDI_DeleteNote(take, idx) end
               end
             end
+            local lyrics, metadata = {}, {}
             for idx = tc - 1, 0, -1 do
               local ok, _, _, ppq, kind, msg = r.MIDI_GetTextSysexEvt(take, idx)
-              if ok and ((kind == 1 and msg:sub(1, 8) == "OMPnote:") or kind == 5) then
+              if ok and kind == 1 and msg:sub(1, 8) == "OMPnote:" then
                 local t = tick(r.MIDI_GetProjQNFromPPQPos(take, ppq))
-                if t >= range.startTick and t < range.endTick then r.MIDI_DeleteTextSysexEvt(take, idx) end
+                if t >= range.startTick and t < range.endTick then
+                  metadata[idx] = true
+                  local parsed, entry = pcall(decode, msg:sub(9))
+                  if parsed and type(entry) == "table" and type(entry.lyric) == "string" then
+                    local key = tostring(ppq) .. ":" .. entry.lyric
+                    lyrics[key] = (lyrics[key] or 0) + 1
+                  end
+                end
+              end
+            end
+            for idx = tc - 1, 0, -1 do
+              local ok, _, _, ppq, kind, msg = r.MIDI_GetTextSysexEvt(take, idx)
+              if metadata[idx] then
+                r.MIDI_DeleteTextSysexEvt(take, idx)
+              elseif ok and kind == 5 then
+                local key = tostring(ppq) .. ":" .. msg
+                if (lyrics[key] or 0) > 0 then
+                  r.MIDI_DeleteTextSysexEvt(take, idx)
+                  lyrics[key] = lyrics[key] - 1
+                end
               end
             end
           end
-          local target_take = overlapping[1]
-          for _, n in ipairs(layer.notes) do
-            if n.startTick >= range.startTick and n.startTick < range.endTick then
-              insert_note_with_meta(target_take, n, channel)
-            end
-          end
-          for _, take in ipairs(overlapping) do r.MIDI_Sort(take) end
-          patched_in_place = true
         end
+        local new_take
+        for _, n in ipairs(layer.notes) do
+          if n.startTick >= range.startTick and n.startTick < range.endTick then
+            local first = r.TimeMap2_QNToTime(0, n.startTick / 960)
+            local last = r.TimeMap2_QNToTime(0, (n.startTick + n.durationTicks) / 960)
+            local target_take
+            for _, take in ipairs(overlapping) do
+              local item = r.GetMediaItemTake_Item(take)
+              local pos = r.GetMediaItemInfo_Value(item, "D_POSITION")
+              if first >= pos - 1e-6 and last <= pos + r.GetMediaItemInfo_Value(item, "D_LENGTH") + 1e-6 then
+                target_take = take
+                break
+              end
+            end
+            if not target_take then
+              if not new_take then
+                local item = assert(r.CreateNewMIDIItemInProj(track, range.startTick / 960,
+                  range.endTick / 960, true), "MIDI patch item creation failed")
+                new_take = assert(r.GetActiveTake(item), "MIDI patch take creation failed")
+              end
+              local item = r.GetMediaItemTake_Item(new_take)
+              local position = r.GetMediaItemInfo_Value(item, "D_POSITION")
+              local length = r.GetMediaItemInfo_Value(item, "D_LENGTH")
+              if last > position + length then r.SetMediaItemInfo_Value(item, "D_LENGTH", last - position) end
+              target_take = new_take
+            end
+            insert_note_with_meta(target_take, n, channel)
+          end
+        end
+        for _, take in ipairs(overlapping) do r.MIDI_Sort(take) end
+        if new_take then r.MIDI_Sort(new_take) end
       end
       if not patched_in_place then
         local ending = p.endTick or 0
@@ -629,8 +688,191 @@ local function sync_tracks(p)
   return { trackIds = ids }
 end
 
+local function scan_fx(p)
+  local plugins, matches, total = array(), {}, 0
+  local limit = math.max(0, math.min(5000, p.limit or 200))
+  for _, query in ipairs(p.queries or {}) do matches[query] = array() end
+  for i = 0, 4999 do
+    local ok, name = r.EnumInstalledFX(i)
+    if not ok then break end
+    total = total + 1
+    local found = false
+    for query, names in pairs(matches) do
+      if name:lower():find(query:lower(), 1, true) then
+        names[#names + 1] = name
+        found = true
+      end
+    end
+    if found or (not p.queries and #plugins < limit) then plugins[#plugins + 1] = name end
+  end
+  return { totalScanned = total, plugins = plugins, matchesByQuery = matches,
+    projectToken = tostring(r.EnumProjects(-1)) }
+end
+
+local function check_project(p)
+  local project = r.EnumProjects(-1)
+  assert(not p.expectedProject or tostring(project) == p.expectedProject, "Active REAPER project changed")
+  return project
+end
+
+local function load_fx(track, candidates, reuse, is_instrument)
+  if reuse then
+    for _, fx in ipairs(fx_list(track)) do
+      for _, candidate in ipairs(candidates) do
+        local token = candidate:match("^.-:%s*(.+)$") or candidate
+        if fx.name:lower():find(token:lower(), 1, true) then return fx.name end
+      end
+    end
+  end
+  -- Insert instruments at slot 0 (-1000) so they precede existing EQ/compressor chains.
+  local instantiate = is_instrument and -1000 or -1
+  for _, name in ipairs(candidates) do
+    local index = r.TrackFX_AddByName(track, name, false, instantiate)
+    if index >= 0 then return name end
+  end
+end
+
+local function audio_only(track)
+  local audio = false
+  for i = 0, r.CountTrackMediaItems(track) - 1 do
+    local take = r.GetActiveTake(r.GetTrackMediaItem(track, i))
+    if take and r.TakeIsMIDI(take) then return false end
+    if take then audio = true end
+  end
+  return audio
+end
+
+local function apply_fx_chain(p)
+  check_project(p)
+  local applied, skipped, skipped_seen = array(), array(), {}
+  local bus, bus_fx
+  local function ensure_bus()
+    if not bus then
+      for i = 0, r.CountTracks(0) - 1 do
+        local track = r.GetTrack(0, i)
+        if track_string(track, "P_EXT:OMP_ROLE") == "fx-bus" and
+          track_string(track, "P_NAME") == p.reverbBus.trackName then bus = track; break end
+      end
+      bus = bus or add_track(p.reverbBus.trackName)
+      r.GetSetMediaTrackInfo_String(bus, "P_EXT:OMP_ROLE", "fx-bus", true)
+      apply_mixer(bus, p.reverbBus)
+      bus_fx = load_fx(bus, p.reverbBus.candidates, p.skipExisting ~= false)
+    end
+    return bus
+  end
+  for _, spec in ipairs(p.tracks) do
+    for i = 0, r.CountTracks(0) - 1 do
+      local track = r.GetTrack(0, i)
+      local guid = r.GetTrackGUID(track)
+      local role = track_string(track, "P_EXT:OMP_ROLE")
+      local name = track_string(track, "P_NAME")
+      if not spec.trackGuid and spec.role and role == "" and not skipped_seen[guid] then
+        skipped_seen[guid] = true
+        skipped[#skipped + 1] = name
+      end
+      if not audio_only(track) and ((spec.trackGuid and guid == spec.trackGuid) or
+          (not spec.trackGuid and spec.role and role == spec.role and role ~= "" and role ~= "fx-bus")) then
+        local instrument_index = p.skipExisting ~= false and r.TrackFX_GetInstrument(track) or -1
+        local inst
+        if instrument_index >= 0 then
+          local _, name = r.TrackFX_GetFXName(track, instrument_index, "")
+          inst = name
+        else
+          inst = load_fx(track, spec.instrumentCandidates or {}, false, true)
+        end
+        local fx = array()
+        for _, slot in ipairs(spec.fxSlots or {}) do
+          local loaded = load_fx(track, slot.candidates, p.skipExisting ~= false, false)
+          if loaded then fx[#fx + 1] = loaded end
+        end
+        if spec.mixer then
+          apply_mixer(track, spec.mixer)
+          local gain = spec.mixer.reverbSendGain
+          if p.reverbBus and gain and gain > 0 then
+            local target = ensure_bus()
+            if target ~= track then
+              local bus_guid = r.GetTrackGUID(target)
+              local send
+              for j = 0, r.GetTrackNumSends(track, 0) - 1 do
+                local _, send_tag = r.GetSetTrackSendInfo_String(track, 0, j, "P_EXT:OMP_REVERB_SEND", "", false)
+                if send_tag == bus_guid then send = j; break end
+              end
+              if not send then
+                send = r.CreateTrackSend(track, target)
+                assert(send >= 0, "Could not create reverb send")
+                r.GetSetTrackSendInfo_String(track, 0, send, "P_EXT:OMP_REVERB_SEND", bus_guid, true)
+              end
+              r.SetTrackSendInfo_Value(track, 0, send, "D_VOL", gain)
+            end
+          end
+        end
+        applied[#applied + 1] = { trackGuid = guid, name = name, instrument = inst, fx = fx }
+      end
+    end
+  end
+  return { appliedTracks = applied, skippedUntagged = skipped,
+    reverbBusName = bus and p.reverbBus.trackName or false, reverbFxLoaded = bus_fx or false }
+end
+
+local function render_audio(p)
+  local project = check_project(p)
+  assert(type(p.fileName) == "string" and p.fileName:match("^[A-Za-z0-9_-]+%.wav$"), "Invalid WAV filename")
+  local dir = p.outputDir
+  assert(type(dir) == "string" and (dir:match("^/") or dir:match("^[A-Za-z]:[/\\]")) and
+    not dir:find("%z"), "Render directory must be absolute")
+  for part in dir:gmatch("[^/\\]+") do assert(part ~= "..", "Invalid render directory") end
+  local output = dir .. (dir:match("[/\\]$") and "" or "/") .. p.fileName
+  local existing = io.open(output, "rb")
+  if existing then existing:close(); error("Render output already exists") end
+  local bounds = p.bounds or "project"
+  local flags = { project = 1, time_selection = 2, bars = 0 }
+  assert(flags[bounds], "Invalid render bounds")
+  if bounds == "bars" then
+    assert(type(p.startBar) == "number" and type(p.endBar) == "number" and
+      p.startBar >= 1 and p.endBar >= p.startBar and p.startBar % 1 == 0 and p.endBar % 1 == 0,
+      "Invalid render bar range")
+  elseif bounds == "time_selection" then
+    local sel_start, sel_end = r.GetSet_LoopTimeRange(false, false, 0, 0, false)
+    assert(sel_end > sel_start + 1e-6, "Active REAPER time selection is empty")
+  else
+    assert(r.GetProjectLength(0) > 1e-6, "Active REAPER project has zero length")
+  end
+  local strings = { RENDER_FILE = dir, RENDER_PATTERN = p.fileName:sub(1, -5),
+    RENDER_FORMAT = "evaw", RENDER_FORMAT2 = "" }
+  local numbers = { RENDER_BOUNDSFLAG = flags[bounds], RENDER_SETTINGS = 0,
+    RENDER_SRATE = p.sampleRate or 48000, RENDER_CHANNELS = p.channels or 2, RENDER_ADDTOPROJ = 0,
+    RENDER_TAILFLAG = 0, RENDER_TAILMS = 0, RENDER_NORMALIZE = 0,
+    RENDER_STARTPOS = bounds == "bars" and measure_start(p.startBar) or 0,
+    RENDER_ENDPOS = bounds == "bars" and measure_start(p.endBar + 1) or 0 }
+  local old_strings, old_numbers = {}, {}
+  for key in pairs(strings) do
+    local ok, value = r.GetSetProjectInfo_String(project, key, "", false)
+    assert(ok, "Could not read " .. key)
+    old_strings[key] = value
+  end
+  for key in pairs(numbers) do old_numbers[key] = r.GetSetProjectInfo(project, key, 0, false) end
+  local ok, err = pcall(function()
+    for key, value in pairs(strings) do
+      assert(r.GetSetProjectInfo_String(project, key, value, true), "Could not set " .. key)
+    end
+    for key, value in pairs(numbers) do r.GetSetProjectInfo(project, key, value, true) end
+    -- 42230: Render project, using the most recent render settings, auto-close render dialog.
+    r.Main_OnCommand(42230, 0)
+  end)
+  for key, value in pairs(old_strings) do r.GetSetProjectInfo_String(project, key, value, true) end
+  for key, value in pairs(old_numbers) do r.GetSetProjectInfo(project, key, value, true) end
+  if not ok then error(err, 0) end
+  local file = assert(io.open(output, "rb"), "Rendered WAV was not created")
+  local size = file:seek("end")
+  file:close()
+  assert(size and size > 44, "Rendered WAV is empty")
+  return { outputPath = output, sizeBytes = size, sampleRate = numbers.RENDER_SRATE,
+    channels = numbers.RENDER_CHANNELS, bounds = bounds }
+end
+
 local commands = { get_state = get_state, read_midi = read_midi, sync_tracks = sync_tracks,
-  set_mixer = set_mixer, manage_fx = manage_fx, transport = transport }
+  set_mixer = set_mixer, manage_fx = manage_fx, transport = transport,
+  scan_fx = scan_fx, apply_fx_chain = apply_fx_chain, render_audio = render_audio }
 
 local function respond(name)
   local id = name:match("^([A-Za-z0-9_-]+)%.json$")
@@ -649,7 +891,7 @@ local function respond(name)
     local command = request.command
     local handler = assert(commands[command], "Unknown bridge command")
     local params = request.params or {}
-    local read_only = command == "get_state" or command == "read_midi" or
+    local read_only = command == "get_state" or command == "read_midi" or command == "scan_fx" or command == "render_audio" or
       (command == "manage_fx" and (params.action == "list" or params.action == "get_params"))
     if read_only then return handler(params) end
     r.Undo_BeginBlock()
