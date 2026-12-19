@@ -29,9 +29,11 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-function session(framing: "line" | "length" = "line") {
+function session(framing: "line" | "length" = "line", options: { soundbanksDir?: string } = {}) {
   const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough();
-  const server = createDawMcpServer({ input, output, stderr, bridgeDir: bridge, workspaceRoot: workspace, outputRoot });
+  const server = createDawMcpServer({
+    input, output, stderr, bridgeDir: bridge, workspaceRoot: workspace, outputRoot, ...options,
+  });
   const responses = new Map<number, any>();
   let bytes = Buffer.alloc(0);
   let id = 0;
@@ -499,6 +501,118 @@ it("rejects unsafe render paths and measures a real WAV when FFmpeg is installed
     expect(rendered.qc.truePeakDbtp).toBeCloseTo(-12, 0);
   } else {
     expect(rendered.qc).toEqual({ ffmpegAvailable: false });
+  }
+});
+
+async function setupTestSoundbanks() {
+  const soundbanksDir = path.join(workspace, "soundbanks");
+  const files = [
+    "Salamander-Grand-Piano-v3/Salamander Grand Piano V3.sfz",
+    "Discord-SFZ-GM-Bank/Discord GM/Melodic/034-Electric Bass (finger).sfz",
+    "DrumGizmo-MuldjordKit/DrumGizmo/MuldjordKit/Stereo/DrumGizmo MuldjordKit.sfz",
+    "DrumGizmo-MuldjordKit/DrumGizmo/MuldjordKit/Multi/Snare top.sfz",
+    "VSCO-2-CE/ViolinEnsSusVib.sfz",
+    "custom.sfz",
+  ];
+  for (const relative of files) {
+    const full = path.join(soundbanksDir, ...relative.split("/"));
+    await mkdir(path.dirname(full), { recursive: true });
+    await writeFile(full, "<region>");
+  }
+  return soundbanksDir;
+}
+
+async function createOutsideSfz() {
+  const outsideRoot = await mkdtemp(path.join(process.cwd(), ".daw-mcp-outside-"));
+  cleanups.push(() => rm(outsideRoot, { recursive: true, force: true }));
+  const outsideFile = path.join(outsideRoot, "evil.sfz");
+  await writeFile(outsideFile, "<region>");
+  return outsideFile;
+}
+
+it("auto-loads local SFZ soundbanks for genre FX chains, honors overrides and skip flags", async () => {
+  const soundbanksDir = await setupTestSoundbanks();
+  const reaper = await mockReaper();
+  const rpc = session("line", { soundbanksDir });
+  const result = await rpc.call("daw_apply_genre_fx_chain", { genre: "pop-modern", roles: ["melody", "drums"] });
+  expect(result.destination).toBe("reaper");
+  const [melody, drums] = result.plan.tracks;
+  expect(melody.resolvedSfzPath.replace(/\\/g, "/"))
+    .toBe(path.join(soundbanksDir, "Salamander-Grand-Piano-v3", "Salamander Grand Piano V3.sfz").replace(/\\/g, "/"));
+  expect(melody.resolvedSfzLabel).toBe("Salamander Grand Piano V3");
+  expect(drums.resolvedSfzPath.replace(/\\/g, "/")).toContain("/Stereo/DrumGizmo MuldjordKit.sfz");
+  expect(drums.resolvedSfzPath).not.toContain("/Multi/");
+  const appliedWrite = reaper.writes.at(-1)!;
+  expect(appliedWrite.command).toBe("apply_fx_chain");
+  expect(appliedWrite.params.tracks[0].sfzPath).toBe(melody.resolvedSfzPath);
+  expect(appliedWrite.params.tracks[1].sfzPath).toBe(drums.resolvedSfzPath);
+
+  const overridden = await rpc.call("daw_apply_genre_fx_chain", {
+    genre: "pop-modern", roles: ["melody"], sfzOverrides: { melody: "custom.sfz" },
+  });
+  expect(overridden.plan.tracks[0].resolvedSfzPath.replace(/\\/g, "/").endsWith("/custom.sfz")).toBe(true);
+  expect(overridden.plan.tracks[0].resolvedSfzLabel).toBe("custom");
+  expect(reaper.writes.at(-1)!.params.tracks[0].sfzPath).toBe(overridden.plan.tracks[0].resolvedSfzPath);
+
+  const disabled = await rpc.call("daw_apply_genre_fx_chain", {
+    genre: "pop-modern", roles: ["melody"], autoLoadSfz: false,
+  });
+  expect(disabled.plan.tracks[0].resolvedSfzPath).toBeUndefined();
+  expect(reaper.writes.at(-1)!.params.tracks[0]).not.toHaveProperty("sfzPath");
+
+  const outsideFile = await createOutsideSfz();
+  const writesBefore = reaper.writes.length;
+  for (const sfzOverrides of [
+    { melody: outsideFile },
+    { melody: "../outside.sfz" },
+    { melody: "custom.txt" },
+    { melody: path.join(soundbanksDir, "missing.sfz") },
+  ]) {
+    const rejected = await rpc.tool("daw_apply_genre_fx_chain", {
+      genre: "pop-modern", roles: ["melody"], sfzOverrides,
+    });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.data.code).toBe("INVALID_SFZ_PATH");
+  }
+  expect(reaper.writes.length).toBe(writesBefore);
+});
+
+it("loads an SFZ through daw_track_fx_and_mix load_sfz and blocks path escapes", async () => {
+  const soundbanksDir = await setupTestSoundbanks();
+  const reaper = await mockReaper();
+  const rpc = session("line", { soundbanksDir });
+  await rpc.call("daw_track_fx_and_mix", { track: 1, action: "load_sfz", sfzPath: "custom.sfz" });
+  const write = reaper.writes.at(-1)!;
+  expect(write.command).toBe("manage_fx");
+  expect(write.params).toMatchObject({ track: 1, action: "load_sfz" });
+  expect(path.resolve(write.params.sfzPath)).toBe(path.resolve(soundbanksDir, "custom.sfz"));
+
+  await rpc.call("daw_track_fx_and_mix", { track: 2, action: "load_sfz", sfzPath: "custom.sfz", fxIndex: 0 });
+  expect(reaper.writes.at(-1)!.params).toMatchObject({ track: 2, action: "load_sfz", fxIndex: 0 });
+
+  const missing = await rpc.tool("daw_track_fx_and_mix", { track: 1, action: "load_sfz" });
+  expect(missing.isError).toBe(true);
+  expect(missing.data.code).toBe("INVALID_ARGUMENTS");
+
+  const outsideFile = await createOutsideSfz();
+  const writesBefore = reaper.writes.length;
+  for (const sfzPath of [outsideFile, "../outside.sfz", "custom.wav", path.join(soundbanksDir, "missing.sfz")]) {
+    const rejected = await rpc.tool("daw_track_fx_and_mix", { track: 1, action: "load_sfz", sfzPath });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.data.code).toBe("INVALID_SFZ_PATH");
+  }
+  expect(reaper.writes.length).toBe(writesBefore);
+});
+
+it("ships Sfizz vst_chunk autoload helpers in the Lua bridge", async () => {
+  const file = fileURLToPath(new URL("../../reaper-bridge/omp_reaper_bridge.lua", import.meta.url));
+  const script = await readFile(file, "utf8");
+  for (const token of [
+    "string.pack", "string.unpack", "base64_encode", "base64_decode",
+    "extract_sfizz_sfz_path", "patch_sfizz_vst3_chunk", "load_sfizz_sfz",
+    "vst_chunk", "load_sfz", "sfzStatus", "preserved", "forceReloadSfz",
+  ]) {
+    expect(script).toContain(token);
   }
 });
 

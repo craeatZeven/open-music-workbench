@@ -1,5 +1,6 @@
 import { ALL_GENRE_MAP, type AllGenreId } from "./genres-catalog.js";
 import type { LayerRole } from "./schema.js";
+import { resolveSfzSoundbankForRole } from "./sfz-soundbank-resolver.js";
 
 export interface OpenPluginCatalogEntry {
   id: string;
@@ -20,6 +21,8 @@ export interface RoleFxChainPlan {
   recommendedSoundbankHint: string;
   resolvedInstrument?: string;
   resolvedFx?: string[];
+  resolvedSfzPath?: string;
+  resolvedSfzLabel?: string;
   missingOpenPlugins: OpenPluginCatalogEntry[];
 }
 
@@ -99,7 +102,13 @@ function matchesPluginEntry(installedName: string, entry: OpenPluginCatalogEntry
 }
 
 export function planGenreFxChain(genreId: AllGenreId,
-  options?: { availablePlugins?: readonly string[]; roles?: readonly LayerRole[] }): GenreFxChainPlan {
+  options?: {
+    availablePlugins?: readonly string[];
+    roles?: readonly LayerRole[];
+    availableSoundbanks?: readonly string[];
+    soundbanksDir?: string;
+    sfzOverrides?: Partial<Record<LayerRole, string>>;
+  }): GenreFxChainPlan {
   const genre = ALL_GENRE_MAP[genreId];
   const profile = profiles[genreId];
   const reverb = [profile[4], verb];
@@ -127,6 +136,15 @@ export function planGenreFxChain(genreId: AllGenreId,
     const plugins = [...new Set([...instruments, ...slots.flat()])];
     plugins.forEach((entry) => recommended.add(entry));
     const mix = genre.trackMix[role];
+    const resolveSfz = options?.availableSoundbanks !== undefined || options?.sfzOverrides !== undefined;
+    const resolvedSfzPath = resolveSfz
+      ? resolveSfzSoundbankForRole(
+          genreId, role, options?.availableSoundbanks ?? [], options?.soundbanksDir, options?.sfzOverrides?.[role],
+        )
+      : undefined;
+    const resolvedSfzLabel = resolvedSfzPath
+      ? resolvedSfzPath.replace(/\\/g, "/").split("/").pop()!.replace(/\.sfz$/i, "")
+      : undefined;
     return {
       role, instrumentCandidates: candidates(instruments),
       fxChain: [
@@ -143,6 +161,7 @@ export function planGenreFxChain(genreId: AllGenreId,
             : "Try Salamander Grand Piano in Sfizz.")
           : `Select a ${role} factory preset in ${primary.displayName}.`,
       ...(installed && { resolvedInstrument: resolve(instruments), resolvedFx: slots.map(resolve) }),
+      ...(resolvedSfzPath ? { resolvedSfzPath, resolvedSfzLabel } : {}),
       missingOpenPlugins: installed ? plugins.filter((entry) => !entry.isReaperBuiltin && !match(entry)) : [],
     };
   });

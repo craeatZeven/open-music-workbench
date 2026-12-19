@@ -431,6 +431,148 @@ local function set_mixer(p)
   return { sendIndex = index }
 end
 
+-- Sfizz 1.2.x VST3 state chunk helpers (base64 <-> bytes, REAPER vst_chunk protocol).
+local base64_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local base64_lookup = {}
+for i = 1, #base64_alphabet do base64_lookup[base64_alphabet:sub(i, i)] = i - 1 end
+
+local function base64_encode(data)
+  local out = {}
+  local n = #data
+  local i = 1
+  while i <= n do
+    local b1 = data:byte(i)
+    local b2 = i + 1 <= n and data:byte(i + 1) or nil
+    local b3 = i + 2 <= n and data:byte(i + 2) or nil
+    local c1 = math.floor(b1 / 4)
+    local c2 = (b1 % 4) * 16 + (b2 and math.floor(b2 / 16) or 0)
+    out[#out + 1] = base64_alphabet:sub(c1 + 1, c1 + 1)
+    out[#out + 1] = base64_alphabet:sub(c2 + 1, c2 + 1)
+    if b2 then
+      local c3 = (b2 % 16) * 4 + (b3 and math.floor(b3 / 64) or 0)
+      out[#out + 1] = base64_alphabet:sub(c3 + 1, c3 + 1)
+    else
+      out[#out + 1] = "="
+    end
+    if b3 then
+      out[#out + 1] = base64_alphabet:sub((b3 % 64) + 1, (b3 % 64) + 1)
+    else
+      out[#out + 1] = "="
+    end
+    i = i + 3
+  end
+  return table.concat(out)
+end
+
+local function base64_decode(text)
+  assert(type(text) == "string", "Invalid SFIZZ chunk base64")
+  local clean = text:gsub("%s+", "")
+  assert(#clean > 0 and #clean % 4 == 0, "Invalid SFIZZ chunk base64 length")
+  local out = {}
+  for i = 1, #clean, 4 do
+    local c1, c2, c3, c4 = clean:sub(i, i), clean:sub(i + 1, i + 1), clean:sub(i + 2, i + 2), clean:sub(i + 3, i + 3)
+    local v1, v2 = base64_lookup[c1], base64_lookup[c2]
+    assert(v1 and v2, "Invalid SFIZZ chunk base64 character")
+    local last = i + 4 > #clean
+    local pad2, pad3 = c3 == "=", c4 == "="
+    if pad2 then
+      assert(last and pad3, "Invalid SFIZZ chunk base64 padding")
+    elseif pad3 then
+      assert(last, "Invalid SFIZZ chunk base64 padding")
+    end
+    local v3 = pad2 and 0 or assert(base64_lookup[c3], "Invalid SFIZZ chunk base64 character")
+    local v4 = (pad2 or pad3) and 0 or assert(base64_lookup[c4], "Invalid SFIZZ chunk base64 character")
+    out[#out + 1] = string.char(math.floor(v1 * 4) + math.floor(v2 / 16))
+    if not pad2 then out[#out + 1] = string.char((v2 % 16) * 16 + math.floor(v3 / 4)) end
+    if not pad2 and not pad3 then out[#out + 1] = string.char((v3 % 4) * 64 + v4) end
+  end
+  return table.concat(out)
+end
+
+local SFIZZ_MAX_SFZ_PATH_BYTES = 4096
+
+local function validate_sfz_path(sfz_path)
+  assert(type(sfz_path) == "string" and sfz_path ~= "", "SFZ path must be a non-empty string")
+  assert(not sfz_path:find("[%z\1-\31\127]"), "SFZ path contains invalid control characters")
+  local normalized = sfz_path:gsub("\\", "/")
+  assert(normalized:match("^/") or normalized:match("^[A-Za-z]:/"), "SFZ path must be absolute")
+  for segment in normalized:gmatch("[^/]+") do
+    assert(segment ~= "..", "SFZ path traversal is not allowed")
+  end
+  assert(normalized:lower():sub(-4) == ".sfz", "SFZ path must end with .sfz")
+  assert(#normalized <= SFIZZ_MAX_SFZ_PATH_BYTES, "SFZ path exceeds 4096 byte limit")
+  assert(utf8.len(normalized), "SFZ path must be valid UTF-8")
+  if type(r.file_exists) == "function" then
+    assert(r.file_exists(normalized), "SFZ file is not readable: " .. normalized)
+  else
+    local file = io.open(normalized, "rb")
+    assert(file, "SFZ file is not readable: " .. normalized)
+    local _, read_err = file:read(1)
+    file:close()
+    assert(not read_err, "SFZ file is not readable: " .. normalized)
+  end
+  return normalized
+end
+
+local function parse_sfizz_chunk(chunk_base64)
+  local bytes = base64_decode(chunk_base64)
+  local total = #bytes
+  assert(total >= 8, "Invalid SFIZZ chunk: shorter than 8-byte header")
+  local comp_size, flags = string.unpack("<I4I4", bytes, 1)
+  assert(comp_size >= 12, "Invalid SFIZZ chunk: component state too short")
+  assert(8 + comp_size <= total, "Invalid SFIZZ chunk: component state exceeds chunk bounds")
+  local state_offset = 8
+  local version = string.unpack("<I8", bytes, state_offset + 1)
+  assert(version <= 5, "Unsupported SFIZZ state version: " .. tostring(version))
+  local str_len = string.unpack("<i4", bytes, state_offset + 9)
+  assert(str_len >= 1 and 12 + str_len <= comp_size, "Invalid SFIZZ chunk: sfz path length out of bounds")
+  local path_start = state_offset + 12 + 1
+  local terminator = path_start + str_len - 1
+  assert(bytes:byte(terminator) == 0, "Invalid SFIZZ chunk: sfz path is not NUL-terminated")
+  local sfz_path = bytes:sub(path_start, terminator - 1)
+  assert(utf8.len(sfz_path) ~= nil, "Invalid SFIZZ chunk: sfz path is not valid UTF-8")
+  return bytes, comp_size, flags, str_len, sfz_path
+end
+
+local function extract_sfizz_sfz_path(chunk_base64)
+  local _, _, _, _, sfz_path = parse_sfizz_chunk(chunk_base64)
+  return sfz_path
+end
+
+local function patch_sfizz_vst3_chunk(chunk_base64, normalized_sfz_path)
+  local bytes, comp_size, flags, str_len = parse_sfizz_chunk(chunk_base64)
+  local new_path_bytes = normalized_sfz_path .. "\0"
+  local state_end = 8 + comp_size
+  local path_start = 8 + 12 + 1
+  local tail_state = bytes:sub(path_start + str_len, state_end)
+  local trailer = bytes:sub(state_end + 1)
+  local version_bytes = bytes:sub(9, 16)
+  local new_state = version_bytes .. string.pack("<i4", #new_path_bytes) .. new_path_bytes .. tail_state
+  local patched = string.pack("<I4I4", #new_state, flags) .. new_state .. trailer
+  return base64_encode(patched)
+end
+
+local function load_sfizz_sfz(track, fx_index, sfz_path, preserve_existing)
+  local normalized = validate_sfz_path(sfz_path)
+  local ok_name, fx_name = r.TrackFX_GetFXName(track, fx_index, "")
+  assert(ok_name ~= false and fx_name and fx_name:lower():find("sfizz", 1, true), "FX slot is not Sfizz")
+  local ok_chunk, chunk = r.TrackFX_GetNamedConfigParm(track, fx_index, "vst_chunk")
+  assert(ok_chunk and type(chunk) == "string" and chunk ~= "", "Could not read Sfizz vst_chunk")
+  if preserve_existing then
+    local existing = extract_sfizz_sfz_path(chunk)
+    if existing ~= "" then return { sfzPath = existing, status = "preserved" } end
+  end
+  local patched = patch_sfizz_vst3_chunk(chunk, normalized)
+  local set_ok, set_err = r.TrackFX_SetNamedConfigParm(track, fx_index, "vst_chunk", patched)
+  assert(set_ok, "Could not write Sfizz vst_chunk: " .. tostring(set_err))
+  local verify_ok, verified_chunk = r.TrackFX_GetNamedConfigParm(track, fx_index, "vst_chunk")
+  assert(verify_ok and type(verified_chunk) == "string" and verified_chunk ~= "", "Could not read back Sfizz vst_chunk")
+  local verified_path = extract_sfizz_sfz_path(verified_chunk)
+  local matches = (windows and verified_path:lower() == normalized:lower()) or verified_path == normalized
+  assert(matches, "Sfizz vst_chunk readback mismatch")
+  return { sfzPath = verified_path, status = "loaded" }
+end
+
 local function manage_fx(p)
   local track = assert(find_track(p.track), "Track not found")
   if p.action == "list" then return fx_list(track) end
@@ -438,6 +580,18 @@ local function manage_fx(p)
     local index = r.TrackFX_AddByName(track, p.name, false, -1)
     assert(index >= 0, "FX could not be loaded")
     return { index = index }
+  end
+  if p.action == "load_sfz" then
+    local target_index = p.fxIndex
+    if target_index == nil then
+      for _, fx in ipairs(fx_list(track)) do
+        if fx.name:lower():find("sfizz", 1, true) then target_index = fx.index; break end
+      end
+    end
+    assert(type(target_index) == "number" and target_index >= 0 and target_index < r.TrackFX_GetCount(track),
+      "Sfizz FX slot not found")
+    local loaded = load_sfizz_sfz(track, target_index, p.sfzPath, false)
+    return { fxIndex = target_index, sfzPath = loaded.sfzPath, status = loaded.status }
   end
   local index = p.fxIndex
   assert(index and index >= 0 and index < r.TrackFX_GetCount(track), "Invalid FX index")
@@ -725,7 +879,7 @@ local function load_fx(track, candidates, reuse, is_instrument)
     for _, fx in ipairs(fx_list(track)) do
       for _, candidate in ipairs(candidates) do
         local token = candidate:match("^.-:%s*(.+)$") or candidate
-        if fx.name:lower():find(token:lower(), 1, true) then return fx.name end
+        if fx.name:lower():find(token:lower(), 1, true) then return fx.name, fx.index end
       end
     end
   end
@@ -733,7 +887,7 @@ local function load_fx(track, candidates, reuse, is_instrument)
   local instantiate = is_instrument and -1000 or -1
   for _, name in ipairs(candidates) do
     local index = r.TrackFX_AddByName(track, name, false, instantiate)
-    if index >= 0 then return name end
+    if index >= 0 then return name, index end
   end
 end
 
@@ -778,17 +932,29 @@ local function apply_fx_chain(p)
       if not audio_only(track) and ((spec.trackGuid and guid == spec.trackGuid) or
           (not spec.trackGuid and spec.role and role == spec.role and role ~= "" and role ~= "fx-bus")) then
         local instrument_index = p.skipExisting ~= false and r.TrackFX_GetInstrument(track) or -1
-        local inst
+        local inst, inst_index
         if instrument_index >= 0 then
           local _, name = r.TrackFX_GetFXName(track, instrument_index, "")
           inst = name
+          inst_index = instrument_index
         else
-          inst = load_fx(track, spec.instrumentCandidates or {}, false, true)
+          inst, inst_index = load_fx(track, spec.instrumentCandidates or {}, false, true)
         end
         local fx = array()
         for _, slot in ipairs(spec.fxSlots or {}) do
           local loaded = load_fx(track, slot.candidates, p.skipExisting ~= false, false)
           if loaded then fx[#fx + 1] = loaded end
+        end
+        local sfz_path, sfz_status
+        if inst and inst:lower():find("sfizz", 1, true) and type(spec.sfzPath) == "string" and spec.sfzPath ~= "" then
+          local preserve = p.skipExisting ~= false and not spec.forceReloadSfz
+          local ok_sfz, sfz_result = pcall(load_sfizz_sfz, track, inst_index, spec.sfzPath, preserve)
+          if ok_sfz then
+            sfz_path = sfz_result.sfzPath
+            sfz_status = sfz_result.status
+          else
+            sfz_status = "error: " .. tostring(sfz_result)
+          end
         end
         if spec.mixer then
           apply_mixer(track, spec.mixer)
@@ -811,7 +977,8 @@ local function apply_fx_chain(p)
             end
           end
         end
-        applied[#applied + 1] = { trackGuid = guid, name = name, instrument = inst, fx = fx }
+        applied[#applied + 1] = { trackGuid = guid, name = name, instrument = inst, fx = fx,
+          sfzPath = sfz_path, sfzStatus = sfz_status }
       end
     end
   end

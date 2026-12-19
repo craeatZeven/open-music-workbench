@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +17,7 @@ import {
   type ReaperBridgeTrackSnapshot,
   type ReharmonizeStyle,
 } from "@omp/core";
+import { resolveDefaultSoundbanksDir, scanLocalSoundbanks } from "./soundbank-manager.js";
 
 export function resolveDefaultReaperBridgeDir(): string {
   if (process.env.OMP_REAPER_BRIDGE_DIR) return path.resolve(process.env.OMP_REAPER_BRIDGE_DIR);
@@ -388,9 +389,64 @@ export async function reharmonizeReaperProjectLocked(
 }
 
 
+export interface ReaperFxChainScanOptions {
+  genre?: AllGenreId;
+  roles?: readonly LayerRole[];
+  soundbanksDir?: string;
+  autoLoadSfz?: boolean;
+  sfzOverrides?: Partial<Record<LayerRole, string>>;
+}
+
+export async function resolveValidatedSfzOverride(requested: string, soundbanksDir: string): Promise<string> {
+  if (typeof requested !== "string" || requested.trim() === "") {
+    throw new Error("SFZ override path must be a non-empty string");
+  }
+  if (/[\u0000-\u001f\u007f]/.test(requested)) {
+    throw new Error("SFZ override path contains invalid control characters");
+  }
+  const normalized = requested.replace(/\\/g, "/");
+  if (normalized.split("/").some((segment) => segment === "..")) {
+    throw new Error("SFZ override path traversal is not allowed");
+  }
+  if (!/\.sfz$/i.test(normalized)) throw new Error("SFZ override path must end with .sfz");
+  const root = path.resolve(soundbanksDir);
+  const canonicalRoot = await realpath(root).catch(() => root);
+  const candidate = path.isAbsolute(requested) ? path.resolve(requested) : path.resolve(root, requested);
+  let real: string;
+  try {
+    real = await realpath(candidate);
+  } catch {
+    throw new Error("SFZ override path does not exist");
+  }
+  if (!/\.sfz$/i.test(real)) throw new Error("SFZ override path must end with .sfz");
+  const relative = path.relative(canonicalRoot, real);
+  if (relative === "" || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+    throw new Error("SFZ override path is outside the soundbanks directory");
+  }
+  if (!(await lstat(real)).isFile()) throw new Error("SFZ override path is not a file");
+  return real;
+}
+
+async function resolveFxChainSfzOptions(options: ReaperFxChainScanOptions) {
+  if (options.autoLoadSfz === false) return undefined;
+  const soundbanksDir = path.resolve(options.soundbanksDir ?? resolveDefaultSoundbanksDir());
+  const sfzOverrides: Partial<Record<LayerRole, string>> = {};
+  for (const role of ["melody", "harmony", "bass", "drums"] as const) {
+    const requested = options.sfzOverrides?.[role];
+    if (requested !== undefined) sfzOverrides[role] = await resolveValidatedSfzOverride(requested, soundbanksDir);
+  }
+  const files = await scanLocalSoundbanks(soundbanksDir).catch(() => []);
+  const availableSoundbanks = files.filter(({ format }) => format === "sfz").map(({ relativePath }) => relativePath);
+  return {
+    availableSoundbanks,
+    soundbanksDir,
+    ...(Object.keys(sfzOverrides).length ? { sfzOverrides } : {}),
+  };
+}
+
 export async function scanReaperPlugins(
   client: ReaperClient,
-  options?: { genre?: AllGenreId; roles?: readonly LayerRole[] },
+  options?: ReaperFxChainScanOptions,
 ) {
   const { connected } = await client.getStatus();
   const scanResult = connected
@@ -400,11 +456,13 @@ export async function scanReaperPlugins(
     : { plugins: [] as string[], projectToken: undefined };
   const installedPlugins = scanResult.plugins;
   const genre = options?.genre;
+  const sfzOptions = genre ? await resolveFxChainSfzOptions(options ?? {}) : undefined;
   return {
     connected, installedPlugins, projectToken: scanResult.projectToken, catalog: OPEN_PLUGIN_CATALOG,
     ...(genre ? { plan: planGenreFxChain(genre, {
-      roles: options.roles,
+      roles: options?.roles,
       ...(connected ? { availablePlugins: installedPlugins } : {}),
+      ...(sfzOptions ?? {}),
     }) } : {}),
   };
 }
@@ -412,21 +470,37 @@ export async function scanReaperPlugins(
 export async function applyGenreFxChainToReaper(
   client: ReaperClient,
   genre: AllGenreId,
-  options?: { roles?: readonly LayerRole[]; skipExisting?: boolean; includeReverbBus?: boolean },
+  options?: {
+    roles?: readonly LayerRole[];
+    skipExisting?: boolean;
+    includeReverbBus?: boolean;
+    soundbanksDir?: string;
+    autoLoadSfz?: boolean;
+    sfzOverrides?: Partial<Record<LayerRole, string>>;
+  },
 ) {
-  const { connected, plan, projectToken } = await scanReaperPlugins(client, { genre, roles: options?.roles });
+  const { connected, plan, projectToken } = await scanReaperPlugins(client, {
+    genre,
+    roles: options?.roles,
+    soundbanksDir: options?.soundbanksDir,
+    autoLoadSfz: options?.autoLoadSfz,
+    sfzOverrides: options?.sfzOverrides,
+  });
   if (!plan) throw new Error("Missing genre FX plan");
   if (!connected) return { destination: "offline-plan" as const, plan };
   const useBus = options?.includeReverbBus !== false;
+  const autoLoadSfz = options?.autoLoadSfz !== false;
   const applied = await client.sendCommand("apply_fx_chain", {
     ...(projectToken ? { expectedProject: projectToken } : {}),
-    tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer }) => ({
+    tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer, resolvedSfzPath }) => ({
       role, instrumentCandidates, mixer,
+      ...(autoLoadSfz && resolvedSfzPath ? { sfzPath: resolvedSfzPath } : {}),
+      ...(autoLoadSfz && options?.sfzOverrides?.[role] ? { forceReloadSfz: true } : {}),
       fxSlots: fxChain.filter(({ slot }) => !useBus || slot !== "reverb"),
     })),
     skipExisting: options?.skipExisting,
     ...(useBus ? { reverbBus: plan.reverbBus } : {}),
-  }, 60_000);
+  }, 90_000);
   return { destination: "reaper" as const, plan, applied };
 }
 

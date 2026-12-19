@@ -23,3 +23,4 @@ export * from "./opus.js";
 export * from "./reaper-rpp.js";
 export * from "./musicxml.js";
 export * from "./reaper-fx-chains.js";
+export * from "./sfz-soundbank-resolver.js";

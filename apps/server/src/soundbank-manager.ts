@@ -107,8 +107,8 @@ export const ALLOWED_SOUNDBANK_HOSTS: ReadonlySet<string> = new Set([
   "www.schristiancollins.com",
 ]);
 
-const MAX_SCAN_DEPTH = 3;
-const MAX_SCAN_FILES = 200;
+const MAX_SCAN_DEPTH = 5;
+const MAX_SCAN_FILES = 1000;
 const MAX_DOWNLOAD_BYTES = 350 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -127,6 +127,7 @@ export async function scanLocalSoundbanks(dir: string): Promise<LocalSoundbankFi
     try {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (files.length >= MAX_SCAN_FILES) return;
+        if (entry.isSymbolicLink()) continue;
         const target = path.join(directory, entry.name);
         if (entry.isDirectory() && depth < MAX_SCAN_DEPTH) {
           await scan(target, depth + 1);

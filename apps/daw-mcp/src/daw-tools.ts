@@ -8,18 +8,20 @@ import {
   exportProjectToDiffSingerDs, exportProjectToMidi, exportProjectToMusicXml, exportProjectToOpenUtauUstx,
   generateOrchestralExpressionForLayer, generateReaperRppFromProject, getAllSectionTickBounds,
   learnAndComposeOriginalFromReference, parseReaperBridgeStateToProject, reharmonizeSectionForMelody,
-  type OmpProject, type ReaperBridgeProjectSnapshot, type ReaperBridgeTrackSnapshot,
+  type LayerRole, type OmpProject, type ReaperBridgeProjectSnapshot, type ReaperBridgeTrackSnapshot,
 } from "@omp/core";
 import { z } from "zod";
 import { accompaniment, applyTechnique, audit, melodySignature, musicSummary, repairArrangement } from "./project-operations.js";
 import { ReaperClient } from "./reaper-client.js";
 import { SafePaths } from "./safe-paths.js";
+import { resolveDefaultSoundbanksDir, resolveValidatedSfzPath, scanLocalSfzSoundbanks } from "./soundbanks.js";
 import { jsonSchema, schemas } from "./tool-schemas.js";
 
 export interface DawToolOptions {
   bridgeDir?: string;
   workspaceRoot?: string;
   outputRoot?: string;
+  soundbanksDir?: string;
 }
 
 const descriptions = {
@@ -91,14 +93,35 @@ async function measureLoudness(filename: string) {
 export function createDawTools(options: DawToolOptions = {}) {
   const client = new ReaperClient({ bridgeDir: options.bridgeDir });
   const paths = new SafePaths(options.workspaceRoot, options.outputRoot);
+  const soundbanksDir = path.resolve(options.soundbanksDir ?? resolveDefaultSoundbanksDir());
+
+  async function validateSfzPath(requested: string): Promise<string> {
+    try {
+      return await resolveValidatedSfzPath(requested, soundbanksDir, options.workspaceRoot);
+    } catch (error) {
+      throw new DawToolError("INVALID_SFZ_PATH", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function validateSfzOverrides(
+    overrides: Partial<Record<LayerRole, string>> | undefined,
+  ): Promise<Partial<Record<LayerRole, string>> | undefined> {
+    if (!overrides) return undefined;
+    const validated: Partial<Record<LayerRole, string>> = {};
+    for (const role of ["melody", "harmony", "bass", "drums"] as const) {
+      const requested = overrides[role];
+      if (requested !== undefined) validated[role] = await validateSfzPath(requested);
+    }
+    return Object.keys(validated).length ? validated : undefined;
+  }
 
   async function connected() {
     return (await client.getStatus()).connected === true;
   }
 
-  async function onlineCommand<T>(command: string, params: object = {}): Promise<T> {
+  async function onlineCommand<T>(command: string, params: object = {}, timeoutMs?: number): Promise<T> {
     if (!await connected()) throw new DawToolError("REAPER_OFFLINE", "Reaper bridge is offline");
-    return client.sendCommand<T>(command, params);
+    return client.sendCommand<T>(command, params, timeoutMs);
   }
 
   async function readBoundedFile(filename: string): Promise<Buffer> {
@@ -351,20 +374,32 @@ export function createDawTools(options: DawToolOptions = {}) {
         ...await deliver(project, p.outputDir, false, p.overwrite) };
     },
     async daw_apply_genre_fx_chain(p: z.infer<typeof schemas.daw_apply_genre_fx_chain>) {
-      if (!await connected()) return { destination: "offline-plan", plan: planGenreFxChain(p.genre, { roles: p.roles }) };
+      const autoLoadSfz = p.autoLoadSfz !== false;
+      const sfzOverrides = await validateSfzOverrides(p.sfzOverrides);
+      const availableSoundbanks = autoLoadSfz ? await scanLocalSfzSoundbanks(soundbanksDir).catch(() => []) : undefined;
+      const planOptions = {
+        roles: p.roles,
+        ...(autoLoadSfz ? { availableSoundbanks, soundbanksDir } : {}),
+        ...(autoLoadSfz && sfzOverrides ? { sfzOverrides } : {}),
+      };
+      if (!await connected()) {
+        return { destination: "offline-plan", plan: planGenreFxChain(p.genre, planOptions) };
+      }
       const { plugins, projectToken } = await client.sendCommand<{ plugins: string[]; projectToken?: string }>("scan_fx", {
         queries: OPEN_PLUGIN_CATALOG.flatMap(({ reaperMatchNames }) => reaperMatchNames),
       });
-      const plan = planGenreFxChain(p.genre, { availablePlugins: plugins, roles: p.roles });
+      const plan = planGenreFxChain(p.genre, { ...planOptions, availablePlugins: plugins });
       const useBus = p.includeReverbBus !== false;
       const applied = await client.sendCommand("apply_fx_chain", {
         ...(projectToken ? { expectedProject: projectToken } : {}),
-        tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer }) => ({
+        tracks: plan.tracks.map(({ role, instrumentCandidates, fxChain, mixer, resolvedSfzPath }) => ({
           role, instrumentCandidates, mixer,
+          ...(autoLoadSfz && resolvedSfzPath ? { sfzPath: resolvedSfzPath } : {}),
+          ...(autoLoadSfz && sfzOverrides?.[role] ? { forceReloadSfz: true } : {}),
           fxSlots: fxChain.filter(({ slot }) => !useBus || slot !== "reverb"),
         })),
         skipExisting: p.skipExisting, reverbBus: useBus ? plan.reverbBus : undefined,
-      }, 60_000);
+      }, 90_000);
       return { destination: "reaper", plan, applied };
     },
     async daw_render_and_qc(p: z.infer<typeof schemas.daw_render_and_qc>) {
@@ -396,10 +431,18 @@ export function createDawTools(options: DawToolOptions = {}) {
         (["set_enabled", "get_params", "set_param"].includes(p.action) && p.fxIndex === undefined) ||
         (p.action === "set_enabled" && p.enabled === undefined) ||
         (p.action === "set_param" && (p.paramIndex === undefined || p.value === undefined)) ||
+        (p.action === "load_sfz" && !p.sfzPath) ||
         (p.action === "set_mixer" && p.gain !== undefined && p.volumeDb !== undefined)) {
         throw new DawToolError("INVALID_ARGUMENTS", "Missing or conflicting FX/mixer arguments");
       }
-      return onlineCommand(p.action === "set_mixer" ? "set_mixer" : "manage_fx", p);
+      const payload = p.action === "load_sfz"
+        ? { ...p, sfzPath: await validateSfzPath(p.sfzPath!) }
+        : p;
+      return onlineCommand(
+        p.action === "set_mixer" ? "set_mixer" : "manage_fx",
+        payload,
+        p.action === "load_sfz" ? 60_000 : undefined,
+      );
     },
     async daw_transport(p: z.infer<typeof schemas.daw_transport>) {
       if ((p.action === "goto_bar" && p.bar === undefined) ||

@@ -46,8 +46,8 @@ export const schemas = {
   }).strict(),
   daw_track_fx_and_mix: z.object({
     track: selector,
-    action: z.enum(["list", "add", "set_enabled", "get_params", "set_param", "set_mixer"]),
-    name: name.optional(), fxIndex: index.optional(), paramIndex: index.optional(),
+    action: z.enum(["list", "add", "set_enabled", "get_params", "set_param", "set_mixer", "load_sfz"]),
+    name: name.optional(), fxIndex: index.optional(), paramIndex: index.optional(), sfzPath: file.optional(),
     enabled: z.boolean().optional(), value: z.number().min(0).max(1).optional(),
     volumeDb: z.number().min(-150).max(12).optional(), gain: gain.optional(), pan: z.number().min(-1).max(1).optional(),
     mute: z.boolean().optional(), solo: z.boolean().optional(),
@@ -63,6 +63,10 @@ export const schemas = {
     genre: z.enum(ALL_GENRE_BLUEPRINTS.map(({ id }) => id) as [AllGenreId, ...AllGenreId[]]),
     roles: z.array(LayerRoleSchema).min(1).max(4).optional(),
     skipExisting: z.boolean().optional(), includeReverbBus: z.boolean().optional(),
+    autoLoadSfz: z.boolean().optional(),
+    sfzOverrides: z.object({
+      melody: file.optional(), harmony: file.optional(), bass: file.optional(), drums: file.optional(),
+    }).strict().optional(),
   }).strict(),
   daw_render_and_qc: z.object({
     outputDir: file.optional(), fileName: name.optional(),

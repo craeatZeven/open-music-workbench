@@ -13,6 +13,7 @@ import {
   ALL_GENRE_MAP,
   LayerRoleSchema,
   type AllGenreId,
+  type LayerRole,
   AssetsLockSchema,
   HandoffStateSchema,
   OmpProjectSchema,
@@ -101,6 +102,7 @@ import {
   ReaperBridgeError,
   applyGenreFxChainToReaper,
   renderReaperPreviewAudio,
+  resolveValidatedSfzOverride,
   scanReaperPlugins,
   WorkbenchReaperClient,
   pullProjectFromReaper,
@@ -867,7 +869,7 @@ export async function createWorkbenchServer(
 
   app.get("/api/daw/reaper/plugins", async (req) => {
     const { genre } = parseRouteBody(z.object({ genre: z.enum(ALL_GENRE_IDS).optional() }), req.query);
-    return scanReaperPlugins(reaper, { genre });
+    return scanReaperPlugins(reaper, { genre, soundbanksDir });
   });
 
   app.post("/api/daw/reaper/apply-fx-chain", {
@@ -883,8 +885,34 @@ export async function createWorkbenchServer(
       roles: z.array(LayerRoleSchema).optional(),
       skipExisting: z.boolean().optional(),
       includeReverbBus: z.boolean().optional(),
+      autoLoadSfz: z.boolean().optional(),
+      sfzOverrides: z.object({
+        melody: z.string().min(1).max(4096).optional(),
+        harmony: z.string().min(1).max(4096).optional(),
+        bass: z.string().min(1).max(4096).optional(),
+        drums: z.string().min(1).max(4096).optional(),
+      }).strict().optional(),
     }).strict(), req.body);
-    return { ok: true, ...await applyGenreFxChainToReaper(reaper, genre, settings) };
+    const sfzOverrides: Partial<Record<LayerRole, string>> = {};
+    if (settings.sfzOverrides) {
+      for (const role of ["melody", "harmony", "bass", "drums"] as const) {
+        const requested = settings.sfzOverrides[role];
+        if (requested === undefined) continue;
+        try {
+          sfzOverrides[role] = await resolveValidatedSfzOverride(requested, soundbanksDir);
+        } catch (error) {
+          throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { statusCode: 400 });
+        }
+      }
+    }
+    return {
+      ok: true,
+      ...await applyGenreFxChainToReaper(reaper, genre, {
+        ...settings,
+        soundbanksDir,
+        ...(Object.keys(sfzOverrides).length ? { sfzOverrides } : {}),
+      }),
+    };
   }));
 
   app.post("/api/daw/reaper/render-preview", {

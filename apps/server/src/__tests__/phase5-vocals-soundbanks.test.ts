@@ -117,19 +117,23 @@ describe("Phase 5 vocal rendering and local soundbank API", { timeout: 15_000 },
     expect(await readdir(path.join(songDir, "exports", "vocals"))).toHaveLength(2);
   });
 
-  it("lists a missing library as empty and scans SF2/SFZ files to three levels", async () => {
+  it("lists a missing library as empty and scans SF2/SFZ files up to five levels", async () => {
     const { app, headers } = await startServer();
     const missing = await app.inject({ url: "/api/soundbanks/local", headers });
     expect(missing.statusCode).toBe(200);
     expect(missing.json()).toMatchObject({ ok: true, soundbanksDir, files: [], catalog: CURATED_DIRECT_SOUNDBANKS });
 
-    await mkdir(path.join(soundbanksDir, "one", "two", "three", "four"), { recursive: true });
+    await mkdir(path.join(soundbanksDir, "one", "two", "three", "four", "five", "six"), { recursive: true });
     await writeFile(path.join(soundbanksDir, "root.SF2"), soundbankBytes);
     await writeFile(path.join(soundbanksDir, "one", "two", "three", "instrument.sfz"), "<region>");
-    await writeFile(path.join(soundbanksDir, "one", "two", "three", "four", "too-deep.sfz"), "<region>");
+    await writeFile(path.join(soundbanksDir, "one", "two", "three", "four", "level4.sfz"), "<region>");
+    await writeFile(path.join(soundbanksDir, "one", "two", "three", "four", "five", "level5.sfz"), "<region>");
+    await writeFile(path.join(soundbanksDir, "one", "two", "three", "four", "five", "six", "too-deep.sfz"), "<region>");
     await writeFile(path.join(soundbanksDir, "sample.wav"), "sample");
     const response = await app.inject({ url: "/api/soundbanks/local", headers });
     expect(response.json().files).toEqual([
+      { relativePath: "one/two/three/four/five/level5.sfz", fileName: "level5.sfz", format: "sfz", sizeBytes: 8, modifiedAt: expect.any(String) },
+      { relativePath: "one/two/three/four/level4.sfz", fileName: "level4.sfz", format: "sfz", sizeBytes: 8, modifiedAt: expect.any(String) },
       { relativePath: "one/two/three/instrument.sfz", fileName: "instrument.sfz", format: "sfz", sizeBytes: 8, modifiedAt: expect.any(String) },
       { relativePath: "root.SF2", fileName: "root.SF2", format: "sf2", sizeBytes: soundbankBytes.length, modifiedAt: expect.any(String) },
     ]);
